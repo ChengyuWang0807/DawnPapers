@@ -1,0 +1,42 @@
+# Local libraries and state
+/data/
+/library/
+/user-data/
+**/user-state*.json
+**/cli-prompt*.txt
+**/cli-candidates*.json
+**/backups/
+**/cache/
+**/checks/
+**/sources/
+**/evidence/
+**/pdf/
+*.pdf
+*.sqlite*
+*.db
+*.log
+日报/
+论文/
+个人数据/
+备份/
+缓存/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.local.json
+*.pem
+*.key
+*.pfx
+credentials*.json
+secrets*.json
+
+# Tooling
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+node_modules/
+Thumbs.db
+.DS_Store
