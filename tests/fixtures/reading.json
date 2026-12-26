@@ -1,0 +1,265 @@
+{
+  "candidates": [
+    {
+      "source_id": "arXiv",
+      "external_id": "2612.29160",
+      "version": "v1",
+      "url": "https://arxiv.org/abs/2612.29160v1",
+      "original_title": "ESPA: An Efficient and Secure Personal Assistant Powered by Trillion-Parameter Models on Consumer Devices",
+      "published_at": null,
+      "excerpt": "论文报告在配有 24 GB 显存的笔记本上运行模型。",
+      "discovered_via": ["arXiv"],
+      "verification": "verified"
+    },
+    {
+      "source_id": "GitHub Releases",
+      "external_id": "658928958/v0.40.25",
+      "version": "v0.40.25",
+      "url": "https://github.com/ollama/ollama/releases/tag/v0.40.25",
+      "original_title": "Ollama v0.40.25",
+      "published_at": null,
+      "event_at": "2026-12-19T09:09:59Z",
+      "excerpt": "无图形界面的 Linux 环境登录时跳过自动打开浏览器。",
+      "discovered_via": ["GitHub Atom"],
+      "verification": "verified"
+    },
+    {
+      "source_id": "X",
+      "external_id": "2136595292728484104",
+      "url": "https://x.com/thsottiaux/status/2136595292728484104",
+      "original_title": null,
+      "publisher": "Tibo",
+      "product": "Codex",
+      "published_at": "2026-12-26T06:49:48+08:00",
+      "event_at": "2026-12-26T06:49:48+08:00",
+      "excerpt": "发帖人预告第二次重置将在次日太平洋标准时间 16 时前进行。",
+      "discovered_via": ["ResetNow"],
+      "verification": "verified",
+      "phase": "预告"
+    },
+    {
+      "source_id": "X",
+      "external_id": "2136595292728484104",
+      "url": "https://x.com/thsottiaux/status/2136595292728484104",
+      "original_title": null,
+      "publisher": "Tibo",
+      "product": "Codex",
+      "published_at": "2026-12-26T06:49:48+08:00",
+      "event_at": "2026-12-26T06:49:48+08:00",
+      "excerpt": "发帖人预告第二次重置将在次日太平洋标准时间 16 时前进行。",
+      "discovered_via": ["Tibo Radar"],
+      "verification": "verified",
+      "phase": "预告"
+    }
+  ],
+  "selection": {
+    "outcome": "selected",
+    "selected": [
+      {
+        "event_id": "p",
+        "reason": "有明确的硬件条件"
+      },
+      {
+        "event_id": "r",
+        "reason": "有官方变更记录"
+      }
+    ],
+    "alternates": [],
+    "queries": []
+  },
+  "issue": {
+    "day": "2026-12-26",
+    "revision": 1,
+    "cards": [
+      {
+        "card_id": "k-p",
+        "event_ids": ["p"],
+        "kind": "regular",
+        "direction": "AI Infra",
+        "source_id": "arXiv",
+        "original_title": "ESPA: An Efficient and Secure Personal Assistant Powered by Trillion-Parameter Models on Consumer Devices",
+        "event_at": null,
+        "title": "看显存还不够",
+        "summary": "参考笔记本配有 24 GB 显存和 192 GB 主机内存。",
+        "detail": "作者描述的是测试配置，无法据此确定最低配置。",
+        "evidence_ids": ["ev1", "ev2"],
+        "claims": [
+          {
+            "field": "summary",
+            "text": "24 GB 显存",
+            "evidence_id": "ev1"
+          },
+          {
+            "field": "summary",
+            "text": "192 GB 主机内存",
+            "evidence_id": "ev2"
+          }
+        ]
+      },
+      {
+        "card_id": "k-r",
+        "event_ids": ["r"],
+        "kind": "regular",
+        "direction": "AI Infra",
+        "source_id": "GitHub Releases",
+        "original_title": "Ollama v0.40.25",
+        "event_at": "2026-12-19T09:09:59Z",
+        "title": "Ollama 调整无桌面环境登录流程",
+        "summary": "无图形界面的 Linux 环境登录时跳过自动打开浏览器。",
+        "detail": "这项变化针对登录流程，不能据此推断推理性能提升。",
+        "evidence_ids": ["ev3"]
+      },
+      {
+        "card_id": "k-x",
+        "event_ids": ["x"],
+        "kind": "brief",
+        "direction": "AI 产品",
+        "source_id": "X",
+        "original_title": null,
+        "event_at": "2026-12-26T06:49:48+08:00",
+        "title": "Codex 预告第二次节日重置",
+        "summary": "预告涉及 Codex，用量是否恢复仍需看个人账户。",
+        "detail": "按预告换算，北京时间 12 月 27 日 08:00 前。此处仅复现当时的预告。",
+        "evidence_ids": ["ev4"],
+        "publisher": "Tibo",
+        "product": "Codex",
+        "phase": "预告",
+        "claims": [
+          {
+            "field": "detail",
+            "text": "12 月 27 日 08:00",
+            "evidence_id": "ev4"
+          }
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "evidence_id": "ev1",
+        "event_id": "p",
+        "source_id": "arXiv",
+        "url": "https://arxiv.org/abs/2612.29160v1",
+        "excerpt": "作者报告笔记本显存 24 GB。",
+        "version": "v1",
+        "asset_id": "pdf-espa",
+        "page": 1,
+        "preview_id": "img-1"
+      },
+      {
+        "evidence_id": "ev2",
+        "event_id": "p",
+        "source_id": "arXiv",
+        "url": "https://arxiv.org/abs/2612.29160v1",
+        "excerpt": "参考机器配有 192 GB 主机内存。",
+        "version": "v1",
+        "asset_id": "pdf-espa",
+        "page": 12,
+        "preview_id": "img-12"
+      },
+      {
+        "evidence_id": "ev3",
+        "event_id": "r",
+        "source_id": "GitHub Releases",
+        "url": "https://github.com/ollama/ollama/releases/tag/v0.40.25",
+        "excerpt": "无图形界面的 Linux 环境登录时跳过自动打开浏览器。",
+        "version": "v0.40.25"
+      },
+      {
+        "evidence_id": "ev4",
+        "event_id": "x",
+        "source_id": "X",
+        "url": "https://x.com/thsottiaux/status/2136595292728484104",
+        "excerpt": "原帖发于 2026-12-25（PST），预告第二次重置最迟于 12 月 26 日 16:00 PST 进行，换算为北京时间 12 月 27 日 08:00。"
+      }
+    ],
+    "coverage": []
+  },
+  "feedback": {
+    "library_epoch": "e1",
+    "card_id": "k-p",
+    "favorite": true,
+    "interest": null,
+    "field_revisions": {
+      "favorite": 1,
+      "interest": 1
+    }
+  },
+  "job": {
+    "job_id": "j1",
+    "day": "2026-12-26",
+    "action": "append",
+    "status": "failed",
+    "stage": "核验原文",
+    "target": 5,
+    "saved": 2,
+    "reason": "来源暂不可用",
+    "first_new_card_id": "k11"
+  },
+  "variants": {
+    "coverage_failure": [
+      {
+        "channel": "ResetNow",
+        "requested": ["2026-12-26T06:00:00+08:00", "2026-12-26T07:00:00+08:00"],
+        "covered": ["2026-12-26T06:00:00+08:00", "2026-12-26T07:00:00+08:00"],
+        "gaps": [],
+        "status": "complete"
+      },
+      {
+        "channel": "Tibo Radar",
+        "requested": ["2026-12-26T06:00:00+08:00", "2026-12-26T07:00:00+08:00"],
+        "covered": ["2026-12-26T06:00:00+08:00", "2026-12-26T07:00:00+08:00"],
+        "gaps": [],
+        "status": "complete"
+      },
+      {
+        "channel": "X",
+        "requested": ["2026-12-26T06:00:00+08:00", "2026-12-26T07:00:00+08:00"],
+        "covered": null,
+        "gaps": [
+          ["2026-12-26T06:00:00+08:00", "2026-12-26T07:00:00+08:00"]
+        ],
+        "status": "failed"
+      },
+      {
+        "channel": "HF Papers",
+        "requested": ["2026-12-26T06:00:00+08:00", "2026-12-26T07:00:00+08:00"],
+        "covered": ["2026-12-26T06:00:00+08:00", "2026-12-26T07:00:00+08:00"],
+        "gaps": [],
+        "status": "empty"
+      }
+    ],
+    "mock_follow_up": {
+      "source_id": "X",
+      "external_id": "demo-follow-up",
+      "url": "https://example.org/demo-follow-up",
+      "original_title": null,
+      "publisher": "测试发布者（模拟）",
+      "product": "Codex",
+      "published_at": "2026-12-27T07:30:00+08:00",
+      "event_at": "2026-12-27T07:30:00+08:00",
+      "excerpt": "虚构测试场景，模拟先前预告的第二次重置已完成。",
+      "discovered_via": ["X"],
+      "verification": "verified",
+      "phase": "兑现",
+      "related_external_id": "2136595292728484104"
+    },
+    "search_then_append": [
+      {
+        "directions": [],
+        "topic": "推理效率",
+        "regular_before": 15,
+        "regular_after_search": 15,
+        "requested": 5,
+        "max_add": 0
+      },
+      {
+        "directions": [],
+        "topic": "推理效率",
+        "regular_before": 13,
+        "regular_after_search": 13,
+        "requested": 5,
+        "max_add": 2
+      }
+    ]
+  }
+}

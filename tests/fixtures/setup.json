@@ -1,0 +1,165 @@
+{
+  "boot": {
+    "state": "unconfigured",
+    "library_epoch": "e0",
+    "defaults": {
+      "directions": ["模型架构", "模型训练", "模型推理", "AI Infra", "Agent", "上下文工程", "多模态", "具身智能", "AI 产品"],
+      "research_preference": "",
+      "initial_limit": 5,
+      "append_count": 5,
+      "auto_run": true,
+      "reading_time": "08:30",
+      "notify": true
+    }
+  },
+  "pick_request": {
+    "library_epoch": "e0"
+  },
+  "empty": {
+    "result": "empty",
+    "display_path": "D:/示例资料库",
+    "pick_id": "pick-7"
+  },
+  "cancel": null,
+  "blocked": {
+    "result": "blocked",
+    "display_path": "D:/示例目录",
+    "message": "目录含其他文件，请重新选择。"
+  },
+  "existing": {
+    "result": "existing",
+    "display_path": "D:/示例资料库",
+    "pick_id": "pick-8",
+    "settings": {
+      "directions": [],
+      "research_preference": "",
+      "initial_limit": 5,
+      "append_count": 5,
+      "auto_run": true,
+      "reading_time": "08:30",
+      "notify": true
+    }
+  },
+  "create": {
+    "library_epoch": "e0",
+    "operation_id": "op1",
+    "pick_id": "pick-7",
+    "settings": {
+      "directions": [],
+      "reading_time": "08:30"
+    }
+  },
+  "attach": {
+    "library_epoch": "e0",
+    "operation_id": "op3",
+    "pick_id": "pick-8"
+  },
+  "ready": {
+    "state": "ready",
+    "library_epoch": "e1",
+    "display_path": "D:/示例资料库",
+    "settings": {
+      "directions": [],
+      "research_preference": "",
+      "initial_limit": 5,
+      "append_count": 5,
+      "auto_run": true,
+      "reading_time": "08:30",
+      "notify": true
+    },
+    "field_revisions": {
+      "directions": 1,
+      "research_preference": 1,
+      "initial_limit": 1,
+      "append_count": 1,
+      "auto_run": 1,
+      "reading_time": 1,
+      "notify": 1
+    }
+  },
+  "edit": {
+    "library_epoch": "e1",
+    "operation_id": "op2",
+    "changes": {
+      "research_preference": "关注推理效率"
+    },
+    "field_revisions": {
+      "research_preference": 1
+    }
+  },
+  "other": {
+    "library_epoch": "e1",
+    "operation_id": "op4",
+    "changes": {
+      "notify": false
+    },
+    "field_revisions": {
+      "notify": 1
+    }
+  },
+  "stale": {
+    "library_epoch": "e1",
+    "operation_id": "op5",
+    "changes": {
+      "research_preference": "不同意见"
+    },
+    "field_revisions": {
+      "research_preference": 1
+    }
+  },
+  "enable": {
+    "library_epoch": "e1",
+    "operation_id": "op6",
+    "changes": {
+      "directions": ["Agent"]
+    },
+    "field_revisions": {
+      "directions": 1
+    }
+  },
+  "invalid": {
+    "library_epoch": "e1",
+    "operation_id": "op7",
+    "changes": {
+      "append_count": 16
+    },
+    "field_revisions": {
+      "append_count": 1
+    }
+  },
+  "offline": {
+    "state": "unavailable",
+    "library_epoch": "e1",
+    "message": "原资料库不可用。"
+  },
+  "errors": {
+    "pick_invalid": {
+      "code": "pick_invalid",
+      "message": "请重新选择资料库。"
+    },
+    "field_conflict": {
+      "code": "field_conflict",
+      "message": "设置已被修改。"
+    },
+    "operation_conflict": {
+      "code": "operation_conflict",
+      "message": "操作编号冲突。"
+    },
+    "stale_library": {
+      "code": "stale_library",
+      "message": "资料库已更换。"
+    },
+    "invalid_input": {
+      "code": "invalid_input",
+      "message": "设置值无效。"
+    },
+    "unavailable": {
+      "code": "unavailable",
+      "message": "原资料库不可用。"
+    },
+    "forbidden": {
+      "code": "forbidden",
+      "message": "请重新打开本机页面。"
+    }
+  }
+}
