@@ -273,6 +273,76 @@ class BackendTests(unittest.TestCase):
                                       "field_revisions": {"directions": 2}}
         self.assertEqual(self.send("/settings", same), result)
 
+    def test_issue_limit_save_conflict_and_clear(self):
+        ready = self.create()
+        self.assertIsNone(ready["settings"]["issue_limit"])
+        change = {
+            "library_epoch": self.epoch, "operation_id": "limit",
+            "changes": {"issue_limit": 1}, "field_revisions": {"issue_limit": 1},
+        }
+        saved = self.send("/settings", change)
+        self.assertEqual(saved["settings"], ready["settings"] | {"issue_limit": 1})
+        self.assertEqual(saved["field_revisions"], ready["field_revisions"] | {"issue_limit": 2})
+        self.start()
+        self.assertEqual(self.boot, saved)
+        clear = change | {"operation_id": "clear-limit", "changes": {"issue_limit": None}}
+        self.send("/settings", clear, 409, "field_conflict")
+        self.assertEqual(self.read(), saved)
+        cleared = self.send("/settings", clear | {"field_revisions": {"issue_limit": 2}})
+        self.assertEqual(cleared["settings"], ready["settings"])
+        self.assertEqual(cleared["field_revisions"]["issue_limit"], 3)
+        self.start()
+        self.assertEqual(self.boot, cleared)
+
+    def test_issue_limit_validation_is_atomic(self):
+        ready = self.create()
+        for value in (0, -1, True, False, 1.0, "15", 9007199254740992):
+            with self.subTest(value=value):
+                self.send("/settings", {
+                    "library_epoch": self.epoch, "operation_id": "invalid-limit",
+                    "changes": {"issue_limit": value, "notify": False},
+                    "field_revisions": {"issue_limit": 1, "notify": 1},
+                }, 422, "invalid_input")
+        self.assertEqual(self.read(), ready)
+
+    def test_legacy_counts_preview_attach_and_save(self):
+        settings = self.boot["defaults"] | {"initial_limit": 10, "append_count": 10}
+        legacy = settings.copy()
+        del legacy["issue_limit"]
+        store.create_library(self.folder, legacy)
+        db = self.folder / store.DATABASE
+        original = db.read_bytes()
+        preview = self.pick()
+        self.assertEqual(preview["settings"], settings)
+        linked = self.send("/setup/confirm", self.data["attach"] | {
+            "library_epoch": self.epoch, "pick_id": preview["pick_id"],
+        })
+        self.assertEqual(linked["settings"], settings)
+        self.assertEqual(linked["field_revisions"]["issue_limit"], 1)
+        self.assertEqual(db.read_bytes(), original)
+        saved = self.send("/settings", {
+            "library_epoch": linked["library_epoch"], "operation_id": "max-limit",
+            "changes": {"issue_limit": 9007199254740991}, "field_revisions": {"issue_limit": 1},
+        })
+        self.assertEqual(saved["settings"], settings | {"issue_limit": 9007199254740991})
+        self.assertEqual(saved["field_revisions"]["issue_limit"], 2)
+        self.assertEqual(self.read(), saved)
+
+    def test_one_sided_issue_limit_is_not_a_legacy_library(self):
+        library = store.create_library(self.folder, self.boot["defaults"])
+        db = self.folder / store.DATABASE
+        for missing in ("settings", "revisions"):
+            with self.subTest(missing=missing):
+                settings, revisions = library.settings.copy(), library.field_revisions.copy()
+                incomplete = settings if missing == "settings" else revisions
+                del incomplete["issue_limit"]
+                with closing(sqlite3.connect(db)) as conn, conn:
+                    conn.execute("UPDATE library SET settings=?, revisions=?",
+                                 (json.dumps(settings), json.dumps(revisions)))
+                original = db.read_bytes()
+                self.assertEqual(self.pick()["result"], "blocked")
+                self.assertEqual(db.read_bytes(), original)
+
     def test_host_origin_and_token_checked_before_picker(self):
         for headers in ({"Host": "example.org"}, {"Origin": None}, {"Origin": "https://example.org"},
                         {"X-Session-Token": "wrong"}):
@@ -284,6 +354,7 @@ class BackendTests(unittest.TestCase):
     def test_untrusted_inputs_are_atomic(self):
         request = self.creation()
         for values in ({"notify": 1}, {"append_count": True}, {"auto_run": None},
+                       {"issue_limit": 10},
                        {"initial_limit": 0}, {"research_preference": []}, {"reading_time": "24:00"},
                        {"directions": ["Agent", "Agent"]}, {"directions": ["unknown"]},
                        {"directions": [{}]}, {"path": "xyz"}):

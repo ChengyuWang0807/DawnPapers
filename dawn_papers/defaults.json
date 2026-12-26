@@ -3,6 +3,7 @@
   "research_preference": "",
   "initial_limit": 5,
   "append_count": 5,
+  "issue_limit": null,
   "auto_run": true,
   "reading_time": "08:30",
   "notify": true
