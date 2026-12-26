@@ -1,0 +1,125 @@
+"""朝闻道本机网页。由 CLI 选定 127.0.0.1 的端口。"""
+
+import json
+import os
+from pathlib import Path
+import secrets
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+
+from .service import SetupError, SetupService, STORAGE_ERRORS
+
+
+STATIC = Path(__file__).with_name("static")
+
+
+def choose_directory():
+    """Windows 上 Tk 调用系统的文件夹选择窗口。仅显式选择时加载。"""
+    from tkinter import Tk, filedialog
+
+    window = Tk()
+    try:
+        window.withdraw()
+        return filedialog.askdirectory(parent=window, mustexist=True, title="选择朝闻道资料库")
+    finally:
+        window.destroy()
+
+
+def _error(error):
+    return JSONResponse({"code": error.code, "message": error.message}, status_code=error.status)
+
+
+def _allowed(request, token):
+    server = request.scope.get("server")
+    if not server or server[0] != "127.0.0.1":
+        return False
+    host = "127.0.0.1" if server[1] == 80 else f"127.0.0.1:{server[1]}"
+    headers = request.headers
+    if headers.getlist("host") != [host]:
+        return False
+    if request.method in ("GET", "HEAD"):
+        return True
+    supplied = headers.getlist("x-session-token")
+    return (headers.getlist("origin") == ["http://" + host] and len(supplied) == 1
+            and secrets.compare_digest(supplied[0].encode(), token.encode()))
+
+
+def _object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("重复字段")
+    return obj
+
+
+async def _body(request):
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise SetupError("invalid_input")
+    try:
+        body = json.loads((await request.body()).decode("utf-8"), object_pairs_hook=_object)
+        if not isinstance(body, dict):
+            raise SetupError("invalid_input")
+        json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return body
+    except (ValueError, RecursionError) as exc:
+        raise SetupError("invalid_input") from exc
+
+
+def create_app(config_dir=None, picker=None):
+    """测试显式传入独立配置目录与无参选择器，取消返回 None 或空字符串。"""
+    if config_dir is None:
+        config_dir = Path(os.environ["LOCALAPPDATA"]) / "DawnPapers"
+    service = SetupService(config_dir, choose_directory if picker is None else picker)
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+
+    @app.middleware("http")
+    async def same_origin(request, call_next):
+        if _allowed(request, service.token):
+            response = await call_next(request)
+        else:
+            response = _error(SetupError("forbidden"))
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    @app.exception_handler(SetupError)
+    async def handle_error(request, exc):
+        return _error(exc)
+
+    @app.get("/bootstrap")
+    def bootstrap():
+        return JSONResponse(service.bootstrap(), headers={"X-Session-Token": service.token})
+
+    async def execute(action, request):
+        body = await _body(request)
+        try:
+            if action == "pick":
+                result = await run_in_threadpool(service.pick, body)
+                return Response(status_code=204) if result is None else result
+            return await run_in_threadpool(service.write, action, body)
+        except STORAGE_ERRORS as exc:
+            raise SetupError("unavailable", "资料库或本机配置不可用，请检查后重试。") from exc
+
+    @app.post("/setup/pick")
+    async def pick(request: Request):
+        return await execute("pick", request)
+
+    @app.post("/setup/confirm")
+    async def confirm(request: Request):
+        return await execute("confirm", request)
+
+    @app.patch("/settings")
+    async def settings(request: Request):
+        return await execute("settings", request)
+
+    @app.get("/")
+    def index():
+        page = STATIC / "index.html"
+        return FileResponse(page) if page.is_file() else Response(status_code=404)
+
+    if STATIC.is_dir():
+        app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    return app
