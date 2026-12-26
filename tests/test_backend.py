@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import socket
 import sqlite3
@@ -19,6 +20,26 @@ from dawn_papers import service, store, web
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "setup.json"
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 原生目录窗口")
+class PickerTests(unittest.TestCase):
+    def test_native_picker_inherits_topmost_and_closes_on_cancel(self):
+        with patch("tkinter.Tk") as root, patch("tkinter.filedialog.askdirectory") as ask:
+            owner = root.return_value
+
+            def cancel(*, parent, **options):
+                self.assertIs(parent, owner)
+                owner.attributes.assert_called_once_with("-topmost", True)
+                owner.withdraw.assert_called_once_with()
+                owner.update_idletasks.assert_called_once_with()
+                owner.destroy.assert_not_called()
+                return ""
+
+            ask.side_effect = cancel
+            self.assertEqual(web.choose_directory(), "")
+            ask.assert_called_once()
+            owner.destroy.assert_called_once_with()
 
 
 class BackendTests(unittest.TestCase):

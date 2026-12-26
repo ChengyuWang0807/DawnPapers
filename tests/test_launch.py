@@ -53,3 +53,14 @@ class LaunchTests(unittest.TestCase):
                 finally:
                     if process.poll() is None:
                         process.terminate()
+            # Windows 的 venv 启动器可能先于持有日志句柄的解释器退出。
+            if os.name == "nt":
+                deadline = time.monotonic() + 3
+                while True:
+                    try:
+                        log.unlink()
+                        break
+                    except PermissionError as exc:
+                        if exc.winerror != 32 or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.05)

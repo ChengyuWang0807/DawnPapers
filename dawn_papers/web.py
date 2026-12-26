@@ -22,7 +22,12 @@ def choose_directory():
 
     window = Tk()
     try:
+        # 浏览器与本机服务属于不同进程。让系统对话框继承置顶属性，
+        # 避免隐藏的 Tk 父窗口使选择器弹到浏览器背后。
+        if os.name == "nt":
+            window.attributes("-topmost", True)
         window.withdraw()
+        window.update_idletasks()
         return filedialog.askdirectory(parent=window, mustexist=True, title="选择朝闻道资料库")
     finally:
         window.destroy()
