@@ -74,9 +74,15 @@
             <p id="privacy">偏好摘要可能发送给模型。清空并保存可移除偏好，不影响方向、收藏或历史反馈。</p>
             <div class="schedule">
               <label>首批展示数量<input id="initial_limit" type="number" min="1" max="15" required></label>
-              <label>默认追加数量<input id="append_count" type="number" min="1" max="15" required></label>
-              <small>普通卡片，每次 1–15 条</small>
+              <label>每次追加数量<input id="append_count" type="number" min="1" max="15" required></label>
+              <small>首批和单次追加各 1–15 条</small>
             </div>
+            <div class="schedule" id="limit-row" hidden>
+              <label>每期普通卡片上限<input id="issue_limit" type="text" inputmode="numeric"
+                placeholder="不限" aria-describedby="limit-hint"></label>
+              <small id="limit-hint">留空不限。AI 产品短讯另计，调低上限不会删除已刊内容。</small>
+            </div>
+            <p id="limit-preview" hidden></p>
           </section>
         </fieldset>
         <footer>
