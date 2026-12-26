@@ -14,6 +14,7 @@ from uuid import uuid4
 
 APP_ID = 0x44505753  # DPWS
 SCHEMA_VERSION = 1
+MAX_SAFE_INTEGER = 2**53 - 1  # 浏览器能精确表示的最大安全整数
 DATABASE = "dawn.sqlite3"
 DEFAULTS = json.loads(Path(__file__).with_name("defaults.json").read_text(encoding="utf-8"))
 
@@ -28,9 +29,12 @@ def valid_settings(values, *, partial=False):
     if not partial and values.keys() != DEFAULTS.keys():
         return False
     for key, value in values.items():
-        if type(value) is not type(DEFAULTS[key]):
+        if key == "issue_limit":
+            if value is not None and (type(value) is not int or not 1 <= value <= MAX_SAFE_INTEGER):
+                return False
+        elif type(value) is not type(DEFAULTS[key]):
             return False
-        if key == "directions":
+        elif key == "directions":
             if any(d not in DEFAULTS[key] for d in value) or len(set(value)) != len(value):
                 return False
         elif key in ("initial_limit", "append_count") and not 1 <= value <= 15:
@@ -65,6 +69,11 @@ def _read(db):
     if not all(isinstance(item, str) and item for item in rows[0]):
         raise ValueError("库信息格式错误。")
     settings, revisions = json.loads(settings), json.loads(revisions)
+    # 旧库的设置与版本同步缺项。预览、关联只在内存中补齐。
+    if (isinstance(settings, dict) and isinstance(revisions, dict)
+            and "issue_limit" not in settings and "issue_limit" not in revisions):
+        settings["issue_limit"] = None
+        revisions["issue_limit"] = 1
     if isinstance(settings, dict) and isinstance(settings.get("research_preference"), str):
         settings["research_preference"].encode("utf-8")
     if (not valid_settings(settings) or not isinstance(revisions, dict)

@@ -158,7 +158,8 @@ class SetupService:
         if preview.library:
             if "settings" in body:
                 raise SetupError("invalid_input")
-        elif not store.valid_settings(body.get("settings"), partial=True):
+        elif (not store.valid_settings(body.get("settings"), partial=True)
+              or body["settings"].get("issue_limit") is not None):
             raise SetupError("invalid_input")
         try:
             unchanged = self._preview(preview.source) == preview
