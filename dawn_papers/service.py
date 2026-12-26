@@ -24,16 +24,9 @@ ERRORS = {
 }
 
 
-def remaining_cards(target: int, *, published: int, issue_limit: int | None,
-                    saved: int = 0) -> int:
-    """本次还能写入的普通卡数。published 已含本次入刊的 saved，不含短讯。
-
-    首批和追加从各自的单次目标开始，重试沿用任务创建时确定的目标。
-    """
-    missing = max(0, target - saved)
-    if issue_limit is None:
-        return missing
-    return min(missing, max(0, issue_limit - published))
+def remaining_cards(target: int, *, saved: int = 0) -> int:
+    """只计算本次请求尚缺的普通卡片数，重试沿用原目标。"""
+    return max(0, target - saved)
 
 
 class SetupError(Exception):
@@ -170,8 +163,7 @@ class SetupService:
         if preview.library:
             if "settings" in body:
                 raise SetupError("invalid_input")
-        elif (not store.valid_settings(body.get("settings"), partial=True)
-              or body["settings"].get("issue_limit") is not None):
+        elif not store.valid_settings(body.get("settings"), partial=True):
             raise SetupError("invalid_input")
         try:
             unchanged = self._preview(preview.source) == preview

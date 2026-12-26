@@ -136,7 +136,6 @@ class FrontendTests(unittest.TestCase):
           const create = last().data;
           assert(create.pick_id === sample.empty.pick_id && create.operation_id, "选择凭据和操作编号");
           assert(!create.settings.directions.length && !create.display_path, "全关且不传路径");
-          assert(!("issue_limit" in create.settings), "首次设置不指定每期上限");
           assert(!$("personal").hidden && $("notice").textContent.includes("已保存"), "进入个人设置");
           input("research_preference", "关注推理效率");
           const next = structuredClone(sample.ready);
@@ -175,78 +174,20 @@ class FrontendTests(unittest.TestCase):
           assert(!("settings" in last().data) && last().data.pick_id === sample.existing.pick_id, "原样关联");
         """, width=520)
 
-    def test_issue_limit(self):
+    def test_only_batch_counts(self):
         self.exercise("""
-          const limit = $("issue_limit");
-          assert(!limit.getClientRects().length, "首次设置不显示每期上限");
-          const ready = structuredClone(sample.ready);
-          ready.settings.issue_limit = null;
-          ready.field_revisions.issue_limit = 1;
           await click("pick", sample.empty);
-          await click("save", ready);
-          assert(limit.getClientRects().length && limit.value === "" && $("save").disabled, "默认不限");
-          const before = calls.length;
+          await click("save", sample.ready);
           for (const key of ["initial_limit", "append_count"]) {
             input(key, "5.00000000000000001");
             assert(!$(key).checkValidity(), "单次设置禁止舍入小数");
-            input(key, "5");
+            input(key, "10");
           }
-          for (const text of ["0", "-1", "1e2", "1.5", "1.00000000000000001",
-                              "9007199254740990.9", "9007199254740992", "99999999999999999999"]) {
-            input("issue_limit", text);
-            assert(!limit.checkValidity(), "非法上限 " + text);
-            $("save").click();
-          }
-          assert(calls.length === before, "非法值未提交");
-          await click("cancel");
-          assert(limit.checkValidity() && limit.value === "", "取消后清除校验错误");
-          for (const value of [1, Number.MAX_SAFE_INTEGER]) {
-            input("issue_limit", String(value));
-            const revision = ready.field_revisions.issue_limit++;
-            ready.settings.issue_limit = value;
-            await click("save", ready);
-            const {changes, field_revisions} = last().data;
-            assert(Object.keys(changes).length === 1 && changes.issue_limit === value, "只更新总量");
-            assert(field_revisions.issue_limit === revision && limit.value === String(value), "精确回显");
-            assert(limit.scrollWidth <= limit.clientWidth && document.documentElement.scrollWidth <= innerWidth,
-                   "窄屏上限完整可见");
-          }
-          input("issue_limit", "");
-          ready.settings.issue_limit = 20;
-          ready.field_revisions.issue_limit++;
-          await click("save", sample.errors.field_conflict, ready);
-          assert(limit.value === "20" && $("draft").textContent.includes("不限"), "清空草稿与最新值");
-          await click("restore");
-          assert(limit.value === "", "恢复不限");
-          ready.settings.issue_limit = null;
-          ready.field_revisions.issue_limit++;
-          await click("save", ready);
-          assert(last().data.changes.issue_limit === null && last().data.field_revisions.issue_limit === 4,
-                 "清空按最新版本提交 null");
-          await click("refresh", ready);
-          assert(last().path === "/bootstrap" && !limit.value && $("save").disabled, "重读仍为不限");
-        """, width=520)
-
-    def test_issue_limit_preview_and_legacy_settings(self):
-        self.exercise("""
-          const preview = structuredClone(sample.existing);
-          preview.settings.issue_limit = 25;
-          await click("pick", preview);
-          assert(!$("issue_limit").getClientRects().length && $("personal").innerText.includes("25 条"),
-                 "原库仅预览每期上限");
-          await click("cancel");
-          assert($("personal").hidden, "取消预览");
-          const legacy = structuredClone(sample.ready);
-          delete legacy.settings.issue_limit;
-          delete legacy.field_revisions.issue_limit;
-          await click("pick", sample.empty);
-          await click("save", legacy);
-          assert(!$("issue_limit").value && $("save").disabled, "旧设置无残留或虚假改动");
-          input("append_count", "3");
-          await click("save", {...legacy, settings:{...legacy.settings, append_count:3}});
-          assert(!("issue_limit" in last().data.changes) && last().data.changes.append_count === 3,
-                 "旧服务仍可保存单次设置");
-        """, width=520)
+          await click("save", {...sample.ready, settings:{...sample.ready.settings, initial_limit:10, append_count:10}});
+          const counts = last().data.changes;
+          assert(counts.initial_limit === 10 && counts.append_count === 10 &&
+                 Object.keys(counts).length === 2, "仅提交两个单次数量");
+        """, width=390)
 
     def test_conflict_and_timeout(self):
         self.exercise("""

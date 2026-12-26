@@ -7,7 +7,6 @@
       "research_preference": "",
       "initial_limit": 5,
       "append_count": 5,
-      "issue_limit": null,
       "auto_run": true,
       "reading_time": "08:30",
       "notify": true
@@ -36,7 +35,6 @@
       "research_preference": "",
       "initial_limit": 5,
       "append_count": 5,
-      "issue_limit": null,
       "auto_run": true,
       "reading_time": "08:30",
       "notify": true
@@ -65,7 +63,6 @@
       "research_preference": "",
       "initial_limit": 5,
       "append_count": 5,
-      "issue_limit": null,
       "auto_run": true,
       "reading_time": "08:30",
       "notify": true
@@ -75,7 +72,6 @@
       "research_preference": 1,
       "initial_limit": 1,
       "append_count": 1,
-      "issue_limit": 1,
       "auto_run": 1,
       "reading_time": 1,
       "notify": 1

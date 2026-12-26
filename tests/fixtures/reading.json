@@ -247,18 +247,9 @@
       {
         "directions": [],
         "topic": "推理效率",
-        "regular_before": 15,
-        "regular_after_search": 15,
-        "requested": 5,
-        "max_add": 0
-      },
-      {
-        "directions": [],
-        "topic": "推理效率",
-        "regular_before": 13,
-        "regular_after_search": 13,
-        "requested": 5,
-        "max_add": 2
+        "regular_before": 10,
+        "regular_after_search": 10,
+        "requested": 5
       }
     ]
   }
