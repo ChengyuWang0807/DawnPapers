@@ -23,7 +23,7 @@ def fixture(name):
 class SmokeTests(unittest.TestCase):
     def run_cli(self, command):
         return subprocess.run(
-            [sys.executable, "-X", "utf8", "-m", "dawn_papers.cli", command],
+            [sys.executable, "-E", "-X", "utf8", "-m", "dawn_papers.cli", command],
             cwd=ROOT, capture_output=True, encoding="utf-8", timeout=15,
         )
 

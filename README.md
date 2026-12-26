@@ -9,8 +9,8 @@
 首次使用请按[代码骨架及运行环境](docs/代码骨架及运行环境.md)在仓库根目录同步独立环境，需要 uv 和 uv 管理的 Python 3.11。准备好后在 PowerShell 中运行自检和测试。
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -m dawn_papers.cli check
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -E -X utf8 -m dawn_papers.cli check
+.\.venv\Scripts\python.exe -E -X utf8 -m unittest discover -s tests -v
 ```
 
 ## 项目文档
