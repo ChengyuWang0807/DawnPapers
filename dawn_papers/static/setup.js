@@ -1,7 +1,7 @@
 const byId = id => document.getElementById(id);
 const names = {
   directions: "研究方向", research_preference: "我的研究偏好",
-  initial_limit: "首批展示数量", append_count: "默认追加数量",
+  initial_limit: "首批展示数量", append_count: "每次追加数量", issue_limit: "每期普通卡片上限",
   auto_run: "每天自动生成日报", reading_time: "阅读时间", notify: "完成后通知我",
 };
 const topics = ["模型架构", "模型训练", "模型推理", "AI Infra", "Agent", "上下文工程", "多模态", "具身智能", "AI 产品"];
@@ -54,6 +54,8 @@ async function request(path, method = "GET", data) {
 const ready = () => state?.state === "ready";
 const existing = () => pick?.result === "existing";
 const values = () => ready() ? state.settings : state.defaults;
+const canEditLimit = () => ready() && Number.isSafeInteger(state.field_revisions.issue_limit);
+const limitText = value => value == null ? "不限" : value + " 条";
 
 function fill(settings) {
   for (const box of boxes) box.checked = settings.directions.includes(box.value);
@@ -61,14 +63,25 @@ function fill(settings) {
   for (const key of ["reading_time", "research_preference", "initial_limit", "append_count"]) {
     byId(key).value = settings[key];
   }
+  byId("issue_limit").value = settings.issue_limit ?? "";
+}
+
+function readCount(key) {
+  const text = byId(key).value;
+  if (key === "issue_limit" && text === "") return null;
+  // 先检查原文，避免小数转换后被舍入为合法整数。
+  if (!/^[0-9]+$/.test(text)) return NaN;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value > 0 ? value : NaN;
 }
 
 function read() {
   return {
     directions: boxes.filter(box => box.checked).map(box => box.value),
     research_preference: byId("research_preference").value,
-    initial_limit: byId("initial_limit").valueAsNumber,
-    append_count: byId("append_count").valueAsNumber,
+    initial_limit: readCount("initial_limit"),
+    append_count: readCount("append_count"),
+    ...(canEditLimit() ? { issue_limit: readCount("issue_limit") } : {}),
     auto_run: byId("auto_run").checked,
     reading_time: byId("reading_time").value,
     notify: byId("notify").checked,
@@ -79,6 +92,7 @@ function changes() {
   const base = values();
   return Object.fromEntries(Object.entries(read()).filter(([key, value]) => {
     if (key === "research_preference") return value !== base[key].replace(/\r\n?/g, "\n");
+    if (key === "issue_limit") return value !== (base[key] ?? null);
     if (key !== "directions") return value !== base[key];
     return value.length !== base.directions.length || value.some(item => !base.directions.includes(item));
   }));
@@ -87,6 +101,11 @@ function changes() {
 function update() {
   if (byId("setup").hidden) return;
   const changed = changes();
+  for (const key of ["initial_limit", "append_count"]) {
+    byId(key).setCustomValidity(Number.isNaN(changed[key]) ? "请输入 1 至 15 的整数。" : "");
+  }
+  byId("issue_limit").setCustomValidity(Number.isNaN(changed.issue_limit)
+    ? "请输入 1 至 9007199254740991 的整数，或留空表示不限。" : "");
   const count = boxes.filter(box => box.checked).length;
   byId("count").textContent = "已选 " + count + " / " + boxes.length;
   byId("toggle").textContent = count === boxes.length ? "全部关闭" : "全部开启";
@@ -108,6 +127,10 @@ function showLocation() {
     blocked: pick?.message,
   }[pick?.result] ?? "空文件夹可新建资料库，已有资料库可直接关联。";
   byId("personal").hidden = !ready() && !existing();
+  byId("limit-row").hidden = !canEditLimit();
+  byId("limit-preview").hidden = !existing();
+  byId("limit-preview").textContent = existing()
+    ? "每期普通卡片上限　" + limitText(pick.settings.issue_limit) + "，AI 产品短讯另计。" : "";
   byId("options").disabled = existing();
   byId("toggle").hidden = existing();
   showDraft();
@@ -125,7 +148,8 @@ function showDraft() {
     const term = document.createElement("dt");
     const detail = document.createElement("dd");
     term.textContent = names[key];
-    if (Array.isArray(value)) detail.textContent = value.join("、") || "全部关闭";
+    if (key === "issue_limit") detail.textContent = limitText(value);
+    else if (Array.isArray(value)) detail.textContent = value.join("、") || "全部关闭";
     else if (typeof value === "boolean") detail.textContent = value ? "开启" : "关闭";
     else detail.textContent = value === "" ? "清空" : value;
     byId("draft").append(term, detail);
@@ -314,7 +338,8 @@ byId("cancel").onclick = () => {
 byId("pick").onclick = () => run("请在系统窗口中选择文件夹…", choose);
 byId("setup").onsubmit = event => {
   event.preventDefault();
-  if (!byId("save").disabled) run("正在保存…", save);
+  update();
+  if (!byId("save").disabled && event.currentTarget.reportValidity()) run("正在保存…", save);
 };
 byId("refresh").onclick = () => run("正在读取…", reload);
 run("正在读取…", reload);

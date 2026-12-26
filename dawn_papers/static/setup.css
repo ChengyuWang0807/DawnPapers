@@ -91,7 +91,8 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--red); flex
 .schedule { margin-top: 14px; flex-wrap: wrap; gap: 12px 36px; font-size: 18px; }
 .schedule label { flex-wrap: wrap; gap: 10px; }
 .schedule small { font-family: "Microsoft YaHei", sans-serif; }
-input[type=time], input[type=number] { font-family: Georgia, serif; padding: 6px 10px; }
+input[type=time], input[type=number], #issue_limit { font-family: Georgia, serif; padding: 6px 10px; }
+#issue_limit { width: 19ch; max-width: 100%; font-variant-numeric: tabular-nums; }
 textarea { width: 100%; resize: vertical; margin-top: 12px; }
 summary { width: fit-content; margin-top: 12px; color: var(--muted); }
 footer { justify-content: flex-end; flex-wrap: wrap; padding-top: 12px; }
