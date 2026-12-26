@@ -24,6 +24,18 @@ ERRORS = {
 }
 
 
+def remaining_cards(target: int, *, published: int, issue_limit: int | None,
+                    saved: int = 0) -> int:
+    """本次还能写入的普通卡数。published 已含本次入刊的 saved，不含短讯。
+
+    首批和追加从各自的单次目标开始，重试沿用任务创建时确定的目标。
+    """
+    missing = max(0, target - saved)
+    if issue_limit is None:
+        return missing
+    return min(missing, max(0, issue_limit - published))
+
+
 class SetupError(Exception):
     def __init__(self, code, message=None):
         self.code = code
