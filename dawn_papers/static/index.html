@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>设置 · 朝闻道</title>
+  <link rel="stylesheet" href="/static/setup.css">
+  <script type="module" src="/static/setup.js"></script>
+</head>
+<body>
+  <header><img src="/static/masthead.png" alt="朝闻道日报 · Dawn Papers" width="302" height="110"></header>
+  <main>
+    <div class="headline">
+      <h1 id="title">设置</h1>
+      <img src="/static/sunrise.png" alt="" width="436" height="165">
+    </div>
+    <noscript>请启用 JavaScript 后重新打开本机页面。</noscript>
+    <div id="notice" role="status" aria-live="polite" tabindex="-1">正在读取设置…</div>
+    <button id="refresh" hidden>重新读取</button>
+    <section id="review" hidden>
+      <h2>未提交的内容</h2>
+      <p>草稿仅保留在本页。请核对并处理草稿后再保存。</p>
+      <dl id="draft"></dl>
+      <button id="restore">将这些改动填回表单</button>
+      <button id="discard">舍弃草稿</button>
+    </section>
+    <form id="setup" hidden autocomplete="off">
+      <fieldset id="controls">
+        <section class="location">
+          <h2>资料库位置</h2>
+          <div class="chooser">
+            <div class="path">
+              <svg width="23" height="20" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M2 2h7l3 3h10v13H2Z" stroke-linejoin="round"/>
+              </svg>
+              <span id="path"></span>
+            </div>
+            <button type="button" id="pick" aria-describedby="hint">选择文件夹</button>
+            <p id="hint" role="status"></p>
+          </div>
+        </section>
+        <fieldset id="options">
+          <section aria-labelledby="topics">
+            <div class="row">
+              <h2 id="topics">研究方向</h2>
+              <span id="count"></span>
+              <button id="toggle" type="button" class="link">全部关闭</button>
+            </div>
+            <div id="directions"></div>
+            <p id="paused" role="status" hidden></p>
+          </section>
+          <section>
+            <div class="row">
+              <h2><label for="auto_run">每天自动生成日报</label></h2>
+              <input id="auto_run" type="checkbox" role="switch">
+            </div>
+            <div class="schedule">
+              <label>希望每天几点看到日报
+                <input id="reading_time" type="time" required>
+                <small>北京时间</small>
+              </label>
+              <label><input id="notify" type="checkbox">完成后通知我</label>
+            </div>
+            <p>当前仅保存自动运行和通知偏好，尚未启用系统计划。</p>
+            <details id="advanced">
+              <summary>高级设置</summary>
+              <p>前夜准备、清晨更新、插电唤醒和失败重试将在支持定时运行后开放。</p>
+            </details>
+          </section>
+          <section id="personal">
+            <h2><label for="research_preference">我的研究偏好</label></h2>
+            <textarea id="research_preference" rows="3" aria-describedby="privacy"
+              placeholder="选填，例如关注推理成本，优先看有对照实验和开源代码的工作。"></textarea>
+            <p id="privacy">偏好摘要可能发送给模型。清空并保存可移除偏好，不影响方向、收藏或历史反馈。</p>
+            <div class="schedule">
+              <label>首批展示数量<input id="initial_limit" type="number" min="1" max="15" required></label>
+              <label>默认追加数量<input id="append_count" type="number" min="1" max="15" required></label>
+              <small>普通卡片，每次 1–15 条</small>
+            </div>
+          </section>
+        </fieldset>
+        <footer>
+          <span id="progress" role="status"></span>
+          <button type="button" id="cancel">取消</button>
+          <button type="submit" id="save" disabled>保存并使用</button>
+        </footer>
+      </fieldset>
+    </form>
+  </main>
+</body>
+</html>
