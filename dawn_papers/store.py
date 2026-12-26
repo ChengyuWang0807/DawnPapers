@@ -1,0 +1,175 @@
+"""独立库的只读识别、创建及设置事务。"""
+
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import tempfile
+from uuid import uuid4
+
+
+APP_ID = 0x44505753  # DPWS
+SCHEMA_VERSION = 1
+DATABASE = "dawn.sqlite3"
+DEFAULTS = json.loads(Path(__file__).with_name("defaults.json").read_text(encoding="utf-8"))
+
+
+class FieldConflict(Exception):
+    """至少一个待改字段的版本已过期。"""
+
+
+def valid_settings(values, *, partial=False):
+    if not isinstance(values, dict) or not values.keys() <= DEFAULTS.keys():
+        return False
+    if not partial and values.keys() != DEFAULTS.keys():
+        return False
+    for key, value in values.items():
+        if type(value) is not type(DEFAULTS[key]):
+            return False
+        if key == "directions":
+            if any(d not in DEFAULTS[key] for d in value) or len(set(value)) != len(value):
+                return False
+        elif key in ("initial_limit", "append_count") and not 1 <= value <= 15:
+            return False
+        elif key == "reading_time" and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+            return False
+    return True
+
+
+@dataclass(frozen=True)
+class Library:
+    library_id: str
+    settings: dict
+    field_revisions: dict
+
+
+def _check_file(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("资料库文件不是独立的普通文件。")
+
+
+def _read(db):
+    if (db.execute("PRAGMA application_id").fetchone()[0] != APP_ID
+            or db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
+        raise ValueError("库标识或版本不受支持。")
+    rows = db.execute("SELECT library_id, settings, revisions FROM library LIMIT 2").fetchall()
+    if len(rows) != 1:
+        raise ValueError("库信息不完整。")
+    library_id, settings, revisions = rows[0]
+    if not all(isinstance(item, str) and item for item in rows[0]):
+        raise ValueError("库信息格式错误。")
+    settings, revisions = json.loads(settings), json.loads(revisions)
+    if isinstance(settings, dict) and isinstance(settings.get("research_preference"), str):
+        settings["research_preference"].encode("utf-8")
+    if (not valid_settings(settings) or not isinstance(revisions, dict)
+            or revisions.keys() != settings.keys()
+            or any(type(n) is not int or n < 1 for n in revisions.values())):
+        raise ValueError("库设置无效。")
+    return Library(library_id, settings, revisions)
+
+
+def inspect_library(directory):
+    path = directory / DATABASE
+    _check_file(path)
+    # 预览不回放日志，也不生成辅助文件。带有未完成事务的库需先恢复。
+    if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+        raise ValueError("资料库忙或需要恢复。")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        return _read(db)
+
+
+def publish(temp, target):
+    """同目录原子发布，若目标已出现则失败，不替换。"""
+    if os.name == "nt":
+        temp.rename(target)
+    else:
+        os.link(temp, target)
+        temp.unlink()
+
+
+def create_library(directory, settings):
+    if any(directory.iterdir()):
+        raise FileExistsError("目录已变化。")
+    library_id = uuid4().hex
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as file:
+        temp = Path(file.name)
+    try:
+        with closing(sqlite3.connect(temp)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(f"PRAGMA application_id={APP_ID}")
+            db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            db.execute("CREATE TABLE library (library_id TEXT PRIMARY KEY, "
+                       "settings TEXT NOT NULL, revisions TEXT NOT NULL)")
+            db.execute("INSERT INTO library VALUES (?, ?, ?)", (
+                library_id, json.dumps(settings, ensure_ascii=False),
+                json.dumps(dict.fromkeys(settings, 1)),
+            ))
+            result = _read(db)
+        if any(entry != temp for entry in directory.iterdir()):
+            raise FileExistsError("目录已变化。")
+        publish(temp, directory / DATABASE)
+        return result
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def save_settings(directory, library_id, changes, expected):
+    path = directory / DATABASE
+    _check_file(path)
+    # rw 禁止在原盘失联时隐式创建空库。校验库编号、版本和更新共用事务。
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN IMMEDIATE")
+        current = _read(db)
+        if current.library_id != library_id:
+            raise ValueError("资料库编号不符。")
+        if any(current.field_revisions[k] != v for k, v in expected.items()):
+            raise FieldConflict
+        if all(current.settings[k] == v for k, v in changes.items()):
+            return current
+        for key, value in changes.items():
+            if current.settings[key] != value:
+                current.settings[key] = value
+                current.field_revisions[key] += 1
+        db.execute("UPDATE library SET settings=?, revisions=? WHERE library_id=?", (
+            json.dumps(current.settings, ensure_ascii=False),
+            json.dumps(current.field_revisions), library_id,
+        ))
+        return current
+
+
+@contextmanager
+def write_lock(config_dir):
+    """多进程共享本机配置时，串行核对切库代号和写入。"""
+    config_dir.mkdir(parents=True, exist_ok=True)
+    with (config_dir / "write.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield  # 关闭文件时释放锁
+
+
+def save_location(config_dir, location):
+    with tempfile.NamedTemporaryFile(dir=config_dir, delete=False) as file:
+        temp = Path(file.name)
+    try:
+        temp.write_text(json.dumps(location, ensure_ascii=False), encoding="utf-8")
+        publish(temp, config_dir / "location.json")
+    finally:
+        temp.unlink(missing_ok=True)
