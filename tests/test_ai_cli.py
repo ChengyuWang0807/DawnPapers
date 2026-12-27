@@ -56,7 +56,9 @@ class RunnerTests(unittest.TestCase):
         exe = patch.object(ai_cli, "find_codex", return_value=sys.executable)
         exe.start()
         self.addCleanup(exe.stop)
-        temp = self.enterContext(TemporaryDirectory())
+        sandbox = TemporaryDirectory()
+        self.addCleanup(self._cleanup_sandbox, sandbox)
+        temp = sandbox.name
         env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
         env.update(TEMP=temp, TMP=temp, HOME=temp, USERPROFILE=temp, CODEX_HOME=temp,
                    OPENAI_API_KEY="test-sensitive", CODEX_THREAD_ID="do-not-inherit")
@@ -74,6 +76,19 @@ class RunnerTests(unittest.TestCase):
         fake = patch.object(ai_cli, "_command", command)
         fake.start()
         self.addCleanup(fake.stop)
+
+    @staticmethod
+    def _cleanup_sandbox(folder):
+        # Windows 终止子进程树后，测试用 TEMP 目录的句柄可能稍晚释放。
+        for delay in (0.05, 0.15, 0.3):
+            try:
+                folder.cleanup()
+                return
+            except PermissionError:
+                if os.name != "nt":
+                    raise
+                time.sleep(delay)
+        folder.cleanup()
 
     def invoke(self, program, *, stopped=lambda: False, timeout=10):
         self.program = program
@@ -126,6 +141,39 @@ Path('result.json').write_text('{"cards":[]}', encoding='utf-8')
             with self.subTest(kind=kind), self.assertRaises(ai_cli.InvalidResult):
                 ai_cli._usage((json.dumps({"type": "item.started", "item": {"type": kind}})
                                + '\n{"type":"turn.completed"}').encode())
+
+    def test_cli_reconnect_needs_a_complete_matching_final_answer(self):
+        start = {"type": "turn.started"}
+        reconnect = {"type": "error", "message": "Reconnecting... 1/5"}
+        answer = {"type": "item.completed", "item": {"type": "agent_message", "text": '{"cards": []}'}}
+        done = {"type": "turn.completed", "usage": {"output_tokens": 14}}
+
+        def events(*items):
+            return b"\n".join(json.dumps(i).encode() for i in items)
+
+        stream = events(start, reconnect, dict(reconnect, message="Reconnecting… 2/5"), answer, done)
+        program = ("import sys\nfrom pathlib import Path\n"
+                   "Path('result.json').write_text('{\"cards\":[]}')\n"
+                   f"sys.stdout.buffer.write({stream!r})\n")
+        self.assertEqual(self.invoke(program), ({"cards": []}, {"output_tokens": 14}))
+        self.assertEqual(len(self.argv), 1)
+        with self.assertRaises(ai_cli.InvocationFailed):
+            self.invoke(program + "raise SystemExit(1)")
+        with self.assertRaises(ai_cli.InvalidResult):
+            self.invoke(program.replace('{"cards":[]}', '{"cards":[{}]}'))
+        for seq in (
+            (start, reconnect, done), (start, answer, reconnect, done),
+            (start, reconnect, answer), (start, reconnect, {"type": "turn.failed"}, answer, done),
+            (start, reconnect, {"type": "turn.cancelled"}, answer, done),
+            (start, dict(reconnect, message="Reconnecting... 1/5 arbitrary"), answer, done),
+            (start, dict(reconnect, message="Reconnecting... 9/5"), answer, done),
+            (start, dict(reconnect, fatal=True), answer, done),
+            (start, {"type": "error", "message": "unexpected"}, answer, done),
+            (start, reconnect, {"type": "item.started", "item": {"type": "web_search"}}, answer, done),
+            (start, reconnect, start, answer, done), (start, reconnect, answer, done, reconnect),
+        ):
+            with self.assertRaises(ai_cli.InvalidResult):
+                ai_cli._usage(events(*seq), final=b'{"cards":[]}')
 
     def test_cancel_and_timeout_reap_child(self):
         start = time.monotonic()

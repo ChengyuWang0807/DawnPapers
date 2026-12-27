@@ -115,6 +115,33 @@ class ModelTests(unittest.TestCase):
         return fn(rows, ctx or context(), progress=self.progress.append,
                   cancelled=lambda: self.stop, runner=runner)
 
+    def test_failure_warnings_have_stage_and_safe_category_without_retry(self):
+        item = candidate("x", ready=True, written=None)
+        for fn, stage in ((ai.select, "筛选"), (ai.write_cards, "写卡")):
+            for error, category in ((FileNotFoundError, "找不到"), (TimeoutError, "超时"),
+                                    (OSError, "未成功"), (ai.ai_cli.InvocationFailed, "未成功"),
+                                    (ai.ai_cli.InvalidResult, "输出不合格")):
+                with self.subTest(stage=stage, category=category):
+                    before = len(self.calls)
+                    result = self.call(fn, [item], error("sensitive-marker"))
+                    self.assertEqual(len(self.calls), before + 1)
+                    self.assertNotIn("sensitive-marker", str(result))
+                    for text in ("模型调用", stage, category):
+                        self.assertIn(text, result["warning"])
+                    self.assertNotIn("登录", result["warning"])
+
+    def test_invalid_output_distinguished_from_evidence_shortage(self):
+        item = candidate("x", ready=True, written=None)
+        for response in ({"invalid": []}, {"cards": [written("other")]}):
+            result = self.call(ai.write_cards, [item], response)
+            self.assertFalse(result["cards"])
+            self.assertIn("输出不合格", result["warning"])
+            self.assertEqual(result["usage"]["input_tokens"], 25)
+        skipped = self.call(ai.write_cards, [item], {"cards": []})
+        self.assertNotIn("模型调用", skipped["warning"])
+        empty = self.call(ai.select, [], TimeoutError())
+        self.assertIn("拟词", empty["warning"])
+
     def test_batches_and_queries(self):
         for count in (30, 2, 0):
             rows = [candidate(f"e{i}", ready=True) for i in range(count)]
