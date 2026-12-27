@@ -164,6 +164,66 @@ def _paper(candidate, folder, prefix, cancelled):
     return refs, assets, dates
 
 
+def _reset_phase(text, author):
+    """仅用已核对作者和编号的原帖判断，不能从同帖另一个动作借用额度或时态。"""
+    text = text.casefold().replace("’", "'")
+    if re.search(r"\b(?:might|maybe|rumor|joke|hopefully|not|never|if|would|could|no)\b|n't\b|\?", text):
+        raise ValueError("公告含义待核")
+    done = planned = issuing = underway = False
+    # 保留 “Plus reset was delayed, but done now” 的主语；独立的下一动作分开判断。
+    clauses = re.split(r"[.!;]+|(?:,\s*|\s+(?:and|but)\s+)(?=(?:and )?(?:we\b|will\b|"
+                       r"another\b|tomorrow\b|expect\b|next one\b|(?:the |next )?(?:quota |usage )?reset\b))", text)
+    for clause in clauses:
+        clause = clause.strip()
+        if not clause or re.search(
+                r"\b(?:timers?|countdown|clock|passwords?|credentials?|keys?|tokens?|settings?|"
+                r"cache|buttons?|links?|schedule|reset (?:time|date|reminder)|internal|sandbox|tests?|demo)\b",
+                clause):
+            continue
+        future = re.search(r"(?:'ll|\bwill|tomorrow|going to|next week|expect|scheduled|lands?|landing)\b", clause)
+        if done and future and re.search(r"\b(?:(?:another|next) one|do so again)\b", clause):
+            planned = True
+            continue
+        if not re.search(r"\breset(?:ting|s)?\b", clause):
+            continue
+        if re.search(r"\b(?:banked reset|reset credits?|reset vouchers?)\b", clause):
+            if future:
+                planned = True
+            elif re.search(r"\b(?:issued|granted|given)\b", clause):
+                issuing = True
+            continue
+        scoped = re.search(r"\b(?:quotas?|usage|limits?|allowances?)\b|"
+                           r"\b(?:plus|pro|codex|chatgpt|gemini|claude) reset\b", clause)
+        if not scoped:
+            # Tibo 的简短公告允许省略额度主语，但不能把任意 “we reset X” 当成兑现。
+            if author != "thsottiaux":
+                continue
+            if future and re.search(r"\b(?:global |another )?reset (?:will |lands? |landing |tomorrow)|"
+                                    r"\b(?:expect|will) (?:a |another )?reset\b", clause):
+                planned = True
+            elif re.fullmatch(r"(?:(?:we(?:'ve| have)? )?(?:just )?reset(?: for)? everyone|"
+                              r"(?:we(?:'ve| have)? )?just reset(?: codex)?|we(?:'ve| have) reset|"
+                              r"(?:global )?reset (?:is )?(?:live|done(?: now)?|completed?))", clause):
+                done = True
+            continue
+        if future:
+            planned = True
+        elif re.search(r"\b(?:we(?:'ve| have)?|just|has been|have been)\s+(?:just )?reset\b|"
+                       r"\breset\b.{0,45}\b(?:done now|is done|completed?|is (?:now )?live)\b", clause):
+            done = True
+        elif re.search(r"\bresetting\b", clause):
+            underway = True
+    if done:
+        return "兑现及预告" if planned else "兑现"
+    if issuing:
+        return "已发券"
+    if planned:
+        return "预告"
+    if underway:
+        return "进行中"
+    raise ValueError("缺少明确的公告原文")
+
+
 def _post(candidate, cancelled):
     """索引只用于发现。公开嵌入原文不可读时，不沿用聚合站文案。"""
     url = candidate["url"]
@@ -184,32 +244,7 @@ def _post(candidate, cancelled):
             or not links or not canonical.fullmatch(links[-1])):
         raise ValueError("原帖不一致")
     text = net.Text(body, lambda t, a: t == "p").text()
-    # 只认原帖明确陈述的动作。预告到点不能自动转为兑现。
-    if re.search(r"\b(?:might|maybe|rumor|joke|hopefully|not|never|won't|isn't)\b|\?", text, re.I):
-        raise ValueError("公告含义待核")
-    done = planned = issuing = underway = False
-    for sentence in re.split(r"[.!;]+", text):
-        if re.search(r"\b(?:will|tomorrow|going to|next week)\b", sentence, re.I):
-            if re.search(r"\breset\b", sentence, re.I) or (
-                    done and re.search(r"\banother (?:one|reset)\b", sentence, re.I)):
-                planned = True
-        elif re.search(r"\b(?:issued|granted|given)\b.{0,50}\b(?:banked reset|reset credit)", sentence, re.I):
-            issuing = True
-        elif re.search(r"\b(?:we(?:'ve| have)?|just|has been|have been)\s+(?:just )?reset\b|"
-                       r"\breset\b.{0,45}\b(?:done now|completed|is live)\b", sentence, re.I):
-            done = True
-        elif re.search(r"\bresetting\b.{0,40}\b(?:quota|limits?|usage)\b", sentence, re.I):
-            underway = True
-    if done:
-        phase = "兑现及预告" if planned else "兑现"
-    elif issuing:
-        phase = "已发券"
-    elif planned:
-        phase = "预告"
-    elif underway:
-        phase = "进行中"
-    else:
-        raise ValueError("缺少明确的公告原文")
+    phase = _reset_phase(text, match[1].lower())
     # 仅从已核实的原帖编号还原发帖时刻，不据此推断额度生效或个人到账。
     published = datetime.fromtimestamp(((int(match[2]) >> 22) + 1288834974657) / 1000,
                                        timezone.utc).isoformat()
@@ -326,7 +361,7 @@ def _web(candidate, cancelled):
         raise ValueError("没有可核验的原始发布页")
     if material == "product" and not (changes.get("event_at") and changes.get("phase")):
         raise ValueError("缺少原始公告时间或阶段")
-    if len(text) < 24:
+    if len(text) < 24 and source != "X":
         raise ValueError("原文内容不足")
     return url, text, changes
 
