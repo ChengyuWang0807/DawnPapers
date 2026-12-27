@@ -12,11 +12,16 @@ from . import jobs, schedule, timing
 from .service import SetupError
 
 
-def _last(db, key):
+def _last(db, epoch, day, stage):
     if not jobs._table(db, "jobs"):
         return None
-    row = db.execute("SELECT body FROM jobs WHERE json_extract(body, '$.automatic_key')=? "
-                     "ORDER BY seq DESC LIMIT 1", (key,)).fetchone()
+    # 同一库已完成的阶段跨切换有效。失败、取消和重试进度只属于原来的关联。
+    row = db.execute("""
+        SELECT body FROM jobs WHERE day=?
+        AND json_extract(body, '$.automatic_key') = json_extract(body, '$.epoch') || ?
+        AND (json_extract(body, '$.status')='done' OR json_extract(body, '$.epoch')=?)
+        ORDER BY json_extract(body, '$.status')='done' DESC, seq DESC LIMIT 1
+    """, (day, f".{day}.{stage}", epoch)).fetchone()
     return json.loads(row[0]) if row else None
 
 
@@ -95,7 +100,7 @@ def _process(manager, epoch, stage):
         jobs._recover(last, directory, epoch)
         if last and last["status"] == "running":
             return
-        previous = _last(db, key)
+        previous = _last(db, epoch, day, stage["stage"])
         if previous:
             jobs._recover(previous, directory, epoch)
             if previous["status"] not in ("failed", "retry_wait"):
