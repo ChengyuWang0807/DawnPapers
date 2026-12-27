@@ -19,6 +19,8 @@ class InvalidResult(ValueError):
 class InvocationFailed(InvalidResult):
     """子进程或本轮调用没有正常完成。"""
 
+    category = "unknown"
+
 
 class Cancelled(Exception):
     """用户已停止，丢弃本次结果。"""
@@ -120,6 +122,54 @@ def _parse(data):
     raise InvalidResult
 
 
+_MAX_OUTPUT_BYTES = 2_000_000
+_FAILURE_PATTERNS = {
+    "limit": (r"\b(?:rate limit(?:ed| reached| exceeded| error|$)|too many requests|"
+              r"usage limit (?:reached|exceeded)|"
+              r"hit your usage limit|exceeded your (?:current )?quota|insufficient quota|quota exceeded|"
+              r"(?:http|status)[: ]+429)\b"),
+    "login": (r"\b(?:not logged in|login required|authentication required|"
+              r"please (?:log out and )?(?:sign in|log in|login)|please run [`'\"]?codex login)\b"),
+    "network": (r"\b(?:stream disconnected|connection (?:reset|refused|closed|timed out)|"
+                r"network (?:is )?unreachable|error sending request for url|failed to connect|"
+                r"service (?:temporarily )?unavailable|bad gateway|gateway timeout|"
+                r"(?:http|status)[: ]+50[234])\b"),
+}
+
+
+def _invocation_failure(output):
+    """只在调用失败后检查本轮 JSON 事件。异常仅携带固定分类。"""
+    failure = InvocationFailed()
+    if len(output) > _MAX_OUTPUT_BYTES:
+        return failure
+    for line in reversed(output.splitlines()):
+        if not line.strip():
+            continue
+        try:
+            event = _parse(line)
+        except InvalidResult:
+            return failure
+        kind = event.get("type")
+        if kind in ("turn.started", "turn.completed", "turn.cancelled", "thread.started"):
+            break
+        if kind == "turn.failed":
+            error = event.get("error")
+            fields = (error.get("code"), error.get("message")) if isinstance(error, dict) else (error,)
+        elif kind == "error":
+            fields = (event.get("message"),)
+        else:
+            continue
+        for value in fields:
+            if not isinstance(value, str):
+                continue
+            message = value[:512].lower().replace("_", " ")
+            for category, pattern in _FAILURE_PATTERNS.items():
+                if re.search(pattern, message):
+                    failure.category = category
+                    return failure
+    return failure
+
+
 def _usage(output, *, final=None):
     usage = None
     started = reconnecting = False
@@ -131,7 +181,9 @@ def _usage(output, *, final=None):
         kind = event.get("type")
         if usage is not None:
             raise InvalidResult
-        if kind in ("turn.failed", "turn.cancelled"):
+        if kind == "turn.failed":
+            raise _invocation_failure(output)
+        if kind == "turn.cancelled":
             raise InvocationFailed
         if kind == "error":
             # 只识别 CLI 在同一轮内部重连的进度提示。应用本身不重发。
@@ -140,7 +192,7 @@ def _usage(output, *, final=None):
                                     message if isinstance(message, str) else "")
             if (not started or set(event) != {"type", "message"} or not progress
                     or int(progress[1]) > int(progress[2])):
-                raise InvocationFailed
+                raise _invocation_failure(output)
             reconnecting = True
             last_message = None
         elif kind in ("item.started", "item.updated", "item.completed"):
@@ -239,8 +291,8 @@ def run(prompt, schema, *, cancelled, timeout=180):
         ) as process:
             output = _communicate(process, prompt.encode("utf-8"), cancelled, timeout)
             if process.returncode:
-                raise InvocationFailed
-            if len(output) > 2_000_000:
+                raise _invocation_failure(output)
+            if len(output) > _MAX_OUTPUT_BYTES:
                 raise InvalidResult
         path = root / "result.json"
         final = None

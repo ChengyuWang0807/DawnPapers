@@ -125,10 +125,29 @@ class ModelTests(unittest.TestCase):
                     before = len(self.calls)
                     result = self.call(fn, [item], error("sensitive-marker"))
                     self.assertEqual(len(self.calls), before + 1)
+                    self.assertEqual(result["outcome"], "fallback")
                     self.assertNotIn("sensitive-marker", str(result))
                     for text in ("模型调用", stage, category):
                         self.assertIn(text, result["warning"])
                     self.assertNotIn("登录", result["warning"])
+
+    def test_write_failure_keeps_cache_and_exposes_only_safe_category(self):
+        rows = [candidate("x", ready=True), candidate("y", ready=True, written=None)]
+        for message, category in (("Service unavailable", "网络断开或服务暂不可用"),
+                                  ("You've hit your usage limit", "限流或额度"),
+                                  ("unexpected status 429", "限流或额度"),
+                                  ("Please run `codex login`", "需要登录"),
+                                  ("unexpected status 401", "未正常完成"),
+                                  ("Reconnecting... 1/5", "未正常完成")):
+            event = {"type": "error", "message": message + " sensitive-marker"}
+            with self.assertRaises(ai.ai_cli.InvocationFailed) as caught:
+                ai.ai_cli._usage(json.dumps(event).encode())
+            result = self.call(ai.write_cards, rows, caught.exception)
+            self.assertEqual(result["outcome"], "fallback")
+            self.assertEqual([c["event_ids"] for c in result["cards"]], [["x"]])
+            self.assertIn("写卡阶段模型调用", result["warning"])
+            self.assertIn(category, result["warning"])
+            self.assertNotIn("sensitive-marker", str(result))
 
     def test_invalid_output_distinguished_from_evidence_shortage(self):
         item = candidate("x", ready=True, written=None)
@@ -139,6 +158,7 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(result["usage"]["input_tokens"], 25)
         skipped = self.call(ai.write_cards, [item], {"cards": []})
         self.assertNotIn("模型调用", skipped["warning"])
+        self.assertNotIn("outcome", skipped)
         empty = self.call(ai.select, [], TimeoutError())
         self.assertIn("拟词", empty["warning"])
 
