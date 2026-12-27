@@ -5,7 +5,8 @@ from datetime import date, datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 import re
-from urllib.parse import quote, urlsplit
+
+from .offline_evidence import public_text, relative_url, web_url
 
 
 _STATIC = Path(__file__).with_name("static")
@@ -18,24 +19,7 @@ def _image(path, alt=""):
 
 
 def _local(path, suffix):
-    # 输入是未编码的库根相对路径。先拒绝非法段，再从 reports/ 换算。
-    if (not isinstance(path, str) or not path.lower().endswith(suffix)
-            or re.search(r"[\\:\x00-\x1f]", path)
-            or any(not part or part.endswith((".", " ")) for part in path.split("/"))):
-        return None
-    return "../" + quote(path, safe="/")
-
-
-def _web(url):
-    if not isinstance(url, str) or re.search(r'[\s\\\x00-\x1f]', url):
-        return None
-    try:
-        parsed = urlsplit(url)
-        if parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None:
-            return url
-    except ValueError:
-        pass
-    return None
+    return relative_url(path, "reports/issue.html", suffix)
 
 
 def _link(url, label, cls=""):
@@ -61,7 +45,7 @@ def _citation(item):
     """返回证据段落和精确定位入口。附件降级时不猜页码。"""
     pdf = _local(item.get("pdf"), ".pdf")
     preview = _local(item.get("preview"), ".png")
-    url = _web(item.get("url"))
+    url = web_url(item.get("url"))
     page = item.get("page")
     valid_page = type(page) is int and page > 0
     target = None
@@ -74,22 +58,22 @@ def _citation(item):
     location = [item.get("source_id"), item.get("version"), item.get("section")]
     if valid_page:
         location.append(f"第 {page} 页")
-    title = escape(" · ".join(filter(None, location)))
+    title = escape(public_text(" · ".join(filter(None, location))))
     links = [
         _link(target if valid_page else pdf, f"PDF 第 {page} 页" if valid_page else "PDF"),
         _link(preview, "证据图"), _link(url, "原文 ↗"),
     ]
-    excerpt = escape(item.get("excerpt") or "")
+    excerpt = escape(public_text(item.get("excerpt") or ""))
     warning = item.get("warning")
     if not warning and not any(links):
         warning = "暂无可用链接。"
-    note = f'<p class="warning">{escape(warning)}</p>' if warning else ""
+    note = f'<p class="warning">{escape(public_text(warning))}</p>' if warning else ""
     return (f'<li><b>{title}</b><p>{excerpt}</p>{note}'
             f'<div class="links">{"".join(links)}</div></li>', target)
 
 
 def _annotated(card, field, targets):
-    text = card.get(field) or ""
+    text = public_text(card.get(field) or "")
     matches = []
     for claim in card.get("claims", []):
         needle = claim.get("text")
@@ -140,7 +124,7 @@ def _card(card, number, day, evidence_by_id, summary_paths):
         badges.extend(["短讯", card.get("publisher"), card.get("phase")])
     if card.get("follow_up_to"):
         badges.append("后续进展")
-    meta = " · ".join(escape(value) for value in badges if value)
+    meta = " · ".join(escape(public_text(value)) for value in badges if value)
     original = card.get("original_title") or ""
     name = card.get("display_name") or card.get("product") or original.split(": ")[0] or card["source_id"]
     version = primary.get("version")
@@ -155,10 +139,10 @@ def _card(card, number, day, evidence_by_id, summary_paths):
     for field in ("authors", "institutions", "tags"):
         if card.get(field):
             credits.append(" · ".join(card[field]))
-    byline = "".join(f'<p class="credit">{escape(line)}</p>' for line in credits)
-    work = f'<div class="work">{escape(name)}</div>' if name else ""
+    byline = "".join(f'<p class="credit">{escape(public_text(line))}</p>' for line in credits)
+    work = f'<div class="work">{escape(public_text(name))}</div>' if name else ""
     pdf = _link(_local(primary.get("pdf"), ".pdf"), "本地 PDF")
-    source = _link(_web(primary.get("url")), "原文 ↗")
+    source = _link(web_url(primary.get("url")), "原文 ↗")
     note = _link(_local(summary_paths.get(key), ".md"), "Markdown 总结")
     return f"""<article class="{kind}">
 <div class="intro"><div>

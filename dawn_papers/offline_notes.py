@@ -2,16 +2,13 @@
 
 from datetime import datetime, timedelta, timezone
 from html import escape
-import posixpath
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
+
+from .offline_evidence import public_text, relative_url, web_url
 
 
 _BEIJING = timezone(timedelta(hours=8))
-_LOCAL_PATH = re.compile(
-    r"(?i)(?:file:/+|(?<![a-z])[a-z]:[\\/]|\\\\[^\\\s]+\\|(?<![\w:/])/[\w.-]+/)"
-    r"[^\s，。；、）)<>]*"
-)
 
 
 def _text(value, *, multiline=False):
@@ -20,40 +17,22 @@ def _text(value, *, multiline=False):
         return ""
     lines = [line.strip() for line in value.splitlines()]
     text = ("\n" if multiline else " ").join(lines).strip()
-    text = escape(_LOCAL_PATH.sub("〔本地路径已省略〕", text), quote=False)
+    text = escape(public_text(text), quote=False)
     text = re.sub(r"([\\`*\[\]~|$]|(?<!\w)_|_(?!\w))", r"\\\1", text)
     return re.sub(r"^(?=[#=+\-](?:\s|[#=+\-]|$))|^([0-9]{1,9})(?=[.)]\s)",
                   r"\1\\", text, flags=re.MULTILINE)
 
 
-def _external(url):
-    if not isinstance(url, str) or re.search(r"[\\\x00-\x20\x7f]", url):
-        return None
-    try:
-        parts = urlsplit(url)
-        if parts.scheme in ("http", "https") and parts.hostname and parts.username is None:
-            return quote(url, safe=":/?#[]@!$&'*+,;=%")
-    except ValueError:
-        return None
-
-
-def _relative(path, note_path, suffix):
-    if (not isinstance(path, str) or not path.lower().endswith(suffix)
-            or re.search(r"[:\\\x00-\x1f]", path)
-            or any(part in ("", ".", "..") for part in path.split("/"))):
-        return None
-    return quote(posixpath.relpath("/" + path, "/" + posixpath.dirname(note_path)))
-
-
 def _evidence(item, note_path):
-    url = _external(item.get("url"))
-    pdf = _relative(item.get("pdf"), note_path, ".pdf")
-    image = _relative(item.get("preview"), note_path, ".png")
+    url = web_url(item.get("url"))
+    pdf = relative_url(item.get("pdf"), note_path, ".pdf")
+    image = relative_url(item.get("preview"), note_path, ".png")
     page = item.get("page")
     has_page = type(page) is int and page > 0
     links = []
     if url:
-        links.append(f"[原文]({url})")
+        encoded = quote(url, safe=":/?#[]@!$&'*+,;=%")
+        links.append(f"[原文]({encoded})")
     if pdf:
         if has_page:
             links.append(f"[本地 PDF · 第 {page} 页]({pdf}#page={page})")

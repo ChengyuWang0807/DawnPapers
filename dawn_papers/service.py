@@ -214,6 +214,22 @@ class SetupService:
             raise SetupError("stale_library")
         return current, location
 
+    def export_reports(self, body):
+        from .offline import export_issues
+
+        if set(body) != {"library_epoch"} or not _valid_id(body["library_epoch"]):
+            raise SetupError("invalid_input")
+        with self.lock:
+            if not self.config_dir.is_dir():
+                raise SetupError("unavailable")
+            with store.write_lock(self.config_dir):
+                location = self._active_location(body["library_epoch"])
+                directory = Path(location["path"])
+                with store.open_library(directory) as (db, library):
+                    if library.library_id != location["library_id"]:
+                        raise SetupError("unavailable")
+                    return export_issues(db, directory, library.issue_days)
+
     def open_folder(self, body):
         if set(body) != {"library_epoch"} or not _valid_id(body["library_epoch"]):
             raise SetupError("invalid_input")

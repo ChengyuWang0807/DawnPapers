@@ -137,6 +137,13 @@ class OfflineHTMLTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.render("../bad")
 
+    def test_private_paths_in_public_fields(self):
+        self.card.update(detail=r"见 C:\Users\PRIVATE\notes.txt，接口 /v1/responses 不变。")
+        self.refs["a"]["excerpt"] = "材料 /home/PRIVATE/notes"
+        page = self.render()
+        self.assertNotIn("PRIVATE", page)
+        self.assertIn("/v1/responses", page)
+
     def test_unrelated_or_missing_evidence(self):
         self.refs["a"]["event_id"] = "another"
         del self.refs["b"]

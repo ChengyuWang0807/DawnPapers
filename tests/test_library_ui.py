@@ -18,7 +18,7 @@ const find = s => root.querySelector(s);
 const assert = (v,msg) => { if (!v) throw Error(msg); };
 const settle = () => new Promise(resolve => setTimeout(resolve, 5));
 const calls = [], writes = [], errors = [];
-let detail, located, failure, reply;
+let detail, located, failure, reply, lastMethod, lastBody;
 const feedback = {card_id:"k-p", favorite:false, interest:null, field_revisions:{favorite:0,interest:0}};
 const item = {day:issue.day, card:issue.cards[0], feedback, asset_id:"pdf-p", url:"https://example.org/"};
 const result = {items:[item], total:11, page:1, page_size:10, sources:["arXiv","X"],
@@ -26,7 +26,11 @@ const result = {items:[item], total:11, page:1, page_size:10, sources:["arXiv","
 reply = result;
 const {show,hide} = openLibrary({
   root, epoch:"e/1", topics:["AI Infra","Agent"], days:[issue.day],
-  request:async path => { calls.push(new URL(path,"http://localhost")); return reply; },
+  request:async (path,method,body) => {
+    lastMethod=method; lastBody=body;
+    calls.push(new URL(path,"http://localhost"));
+    return reply;
+  },
   onDetail:it => detail=it, onLocate:it => located=it, onError:err => errors.push(err),
   onChange:async (id,base,patch) => {
     writes.push({id,base,patch});
@@ -198,6 +202,37 @@ class LibraryUITests(unittest.TestCase):
           await settle();
           assert(!find(".lib-pages button"),"采用回退后的页码");
         """)
+
+    def test_export_uses_entire_library_once(self):
+        self.run_page("""
+          await show();
+          find(".lib-views button[value=favorite]").click();
+          await settle();
+          const save = find(".lib-offline button");
+          const open = find(".lib-offline button:last-child");
+          const status = find(".lib-saved");
+          let finish;
+          reply = new Promise(resolve => finish=resolve);
+          save.click(); save.click();
+          assert(save.disabled && open.hidden && calls.length===3, "防重复保存");
+          assert(calls.at(-1).pathname==="/exports" && lastMethod==="POST" &&
+            JSON.stringify(lastBody)==='{"library_epoch":"e/1"}', "只传库代号");
+          finish({issues:2,notes:7,updated:9,warnings:["2026-12-19"],failed:["2026-12-22"]});
+          await settle();
+          assert(!save.disabled && !open.hidden && status.innerText.includes("7 篇") &&
+            status.innerText.includes("2026-12-19") && status.innerText.includes("2026-12-22"),"结果与缺口");
+          reply = null;
+          open.click();
+          await settle();
+          assert(calls.at(-1).pathname==="/setup/open" && lastBody.library_epoch==="e/1", "打开目录");
+          assert(find('.lib-views button[value=favorite]').getAttribute("aria-pressed")==="true",
+                 "保留筛选");
+          reply = Promise.reject({code:"stale_library",status:409});
+          save.click();
+          await settle();
+          assert(!save.disabled && errors.at(-1).code==="stale_library", "切库后拒写");
+          assert(document.documentElement.scrollWidth<=innerWidth,"导出提示窄屏不溢出");
+        """, width=390)
 
     def test_hidden_response_error_and_mobile(self):
         self.run_page("""

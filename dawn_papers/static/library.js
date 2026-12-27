@@ -17,6 +17,7 @@ const libPaths = {
   interested: "M7 10v11H3V10h4l5-7q3-2 3 2l-1 4h5q3 0 2 4l-2 7-2 1H7",
   dismissed: "M7 14V3H3v11h4l5 7q3 2 3-2l-1-4h5q3 0 2-4l-2-7-2-1H7",
   all: "M12 6Q7 2 2 5v14q5-3 10 1 5-4 10-1V5q-5-3-10 1v14",
+  download: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
 };
 
@@ -102,6 +103,44 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
     directions.append(btn);
   }
   sidebar.append(views, libNode("h3", "", "研究方向"), directions);
+
+  if (days.length) {
+    const tools = libNode("div", "lib-offline");
+    const message = libNode("div", "lib-saved");
+    message.setAttribute("role", "status");
+    const open = libButton("打开资料库目录 ↗", "", async () => {
+      open.disabled = true;
+      try { await request("/setup/open", "POST", {library_epoch: epoch}); }
+      catch (error) { if (active) onError(error); }
+      finally { open.disabled = false; }
+    });
+    open.hidden = true;
+    const save = libButton("保存离线版", "", async () => {
+      save.disabled = true;
+      open.hidden = true;
+      message.textContent = "正在保存全部已刊日报…";
+      try {
+        const data = await request("/exports", "POST", {library_epoch: epoch});
+        const parts = [];
+        if (data.issues) {
+          parts.push((data.updated ? "已保存 " : "已是最新，共 ") + data.issues + " 期日报、" + data.notes +
+            " 篇总结。双击 reports 里的日报即可阅读。");
+        }
+        if (data.warnings.length) parts.push(data.warnings.join("、") + " 的部分证据不可用。");
+        if (data.failed.length) parts.push(data.failed.join("、") +
+          " 未能保存。请检查磁盘空间、权限或同名文件，保留手改稿后重试。");
+        message.textContent = parts.join(" ") || "当前还没有日报。";
+        open.hidden = false;
+      } catch (error) {
+        message.textContent = "未能确认保存结果，可重新保存。";
+        if (active) onError(error);
+      } finally { save.disabled = false; }
+    });
+    save.title = "保存当前库的全部已刊日报和单篇总结";
+    save.prepend(libIcon("download"));
+    tools.append(save, message, open);
+    sidebar.append(tools);
+  }
 
   const form = libNode("form", "lib-search");
   const search = libNode("input", "");

@@ -34,8 +34,8 @@ async function request(path, method = "GET", data) {
     options.headers = { "Content-Type": "application/json", "X-Session-Token": token };
     options.body = JSON.stringify(data);
   }
-  // 原生选择器由用户关闭，不能套用普通请求的短超时。
-  if (path !== "/setup/pick") options.signal = AbortSignal.timeout(15000);
+  // 系统选择器和整库离线保存的耗时无法按普通读取估计。
+  if (!["/setup/pick", "/exports"].includes(path)) options.signal = AbortSignal.timeout(15000);
   const response = await fetch(path, options);
   if (response.status === 204 && ["/setup/pick", "/setup/open"].includes(path)) return null;
   const result = await response.json();

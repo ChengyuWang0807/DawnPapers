@@ -37,6 +37,9 @@
   font-weight: bold;
   font-size: 1.05em;
 }
+#paper .lib-offline { margin-top: .8em; padding-top: .55em; border-top: 1px solid var(--line); }
+#paper .lib-saved { color: var(--muted); font-size: .9em; padding-inline: .5em; }
+#paper .lib-offline button:last-child { color: var(--active); font-size: .9em; }
 #paper .lib-side [aria-pressed=true] {
   color: var(--active);
   background: color-mix(in srgb, var(--active) 10%, transparent);
@@ -114,6 +117,7 @@
   #paper .lib-side small { display: inline; }
   #paper .lib-side h2 { font-size: 1.55em; }
   #paper .lib-side h3 { display: none; }
+  #paper .lib-offline { margin-top: 0; padding-top: .1em; }
   #paper .lib-views, #paper .lib-directions { display: flex; flex-wrap: wrap; margin: .4em 0; padding-bottom: .25em; }
   #paper .lib-side button { font-size: .94em; width: auto; min-height: 35px; }
   #paper .lib-views button { flex: 1; justify-content: center; padding-inline: 0; }

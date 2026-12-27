@@ -159,6 +159,8 @@ def create_app(config_dir=None, picker=None, opener=None):
             if action == "pick":
                 result = await run_in_threadpool(service.pick, body)
                 return Response(status_code=204) if result is None else result
+            if action == "export":
+                return await run_in_threadpool(service.export_reports, body)
             if action == "open":
                 await run_in_threadpool(service.open_folder, body)
                 return Response(status_code=204)
@@ -177,6 +179,12 @@ def create_app(config_dir=None, picker=None, opener=None):
     @app.post("/setup/open")
     async def open_folder(request: Request):
         return await execute("open", request)
+
+    @app.post("/exports")
+    async def export_reports(request: Request):
+        if request.query_params:
+            raise SetupError("invalid_input")
+        return await execute("export", request)
 
     @app.patch("/settings")
     async def settings(request: Request):
