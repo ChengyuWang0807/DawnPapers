@@ -23,7 +23,14 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   const form = $("append-form"), options = $("append-options");
   const count = $("once-count"), topic = $("once-topic");
   const jobPath = job => "/tasks/" + encodeURIComponent(job.job_id);
-  const active = (value = job) => ["running","retry_wait"].includes(value?.status);
+  const running = () => job?.status === "running";
+  const waiting = () => job?.status === "retry_wait";
+  const active = () => running() || waiting();
+  const eligibleDay = value => value.draft
+    ? Date.parse(value.day) - Date.parse(state.today) === 86400000
+    : value.day === state.today;
+  const retryTime = () => waiting() && job.automatic !== false && Number.isFinite(Date.parse(job.next_retry_at))
+    ? job.next_retry_at : null;
   const paused = () => settings.directions?.length === 0;
   const hasDraft = () => state && prepared() === state.today;
   let state, job, timer, busy = false, expired = false, pending, sequence = 0;
@@ -62,7 +69,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     append.hidden = form.hidden = !current && !(state && daily !== undefined && needsTopic);
     $("topic-required").hidden = !paused();
     caption();
-    for (const el of [update, append, create]) el.disabled = busy || active() || expired || blocked;
+    for (const el of [update, append, create]) el.disabled = busy || running() || expired || blocked;
     count.disabled = topic.disabled = append.disabled;
     $("task-refresh").hidden = expired || !blocked;
     $("task-refresh").disabled = busy;
@@ -72,8 +79,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (panel.hidden) return;
     const kind = job?.action === "append" ? "追加" : "出刊";
     const status = {running:"进行中", done:"已完成", failed:"失败", cancelled:"已停止", retry_wait:"等待重试"};
-    const retry = ["retry_wait","failed","cancelled"].includes(job?.status) &&
-      (job.day === state?.today || job.draft);
+    const retry = ["retry_wait","failed","cancelled"].includes(job?.status) && eligibleDay(job);
     toggle.textContent = (job ? kind + " · " + status[job.status] : "出刊任务") +
       (compact ? retry ? "　展开重试" : "　展开" : "　收起");
     $("task-stage").textContent = busy ? "正在确认操作…" : [job?.day, job?.stage].filter(Boolean).join(" · ");
@@ -81,12 +87,12 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (Number.isInteger(job?.found)) counts.push("线索 " + job.found + " 条");
     const measured = job?.total > 0 && Number.isInteger(job.checked) && job.checked >= 0 && job.checked <= job.total;
     if (measured) counts.push("已核验 " + job.checked + " / " + job.total);
-    meter.hidden = !active() || !measured;
+    meter.hidden = !running() || !measured;
     if (measured) { meter.max = job.total; meter.value = job.checked; }
     if (Number.isInteger(job?.saved)) counts.push("已" + (job.action === "append" ? "追加 " : "保存 ") + job.saved + " 条");
     if (job?.briefs) counts.push("短讯 " + job.briefs + " 条");
     if (Number.isInteger(job?.pdf_count)) counts.push("PDF " + job.pdf_count + " 份");
-    const seconds = Math.floor(((active() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.started_at)) / 1000);
+    const seconds = Math.floor(((running() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.started_at)) / 1000);
     if (seconds >= 0) counts.push("用时 " + (seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : "") + seconds % 60 + " 秒");
     $("task-count").textContent = counts.join(" · ");
     const gap = job?.target - job?.saved;
@@ -97,21 +103,24 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (job?.action === "append" && gap > 0 && !active()) {
       detail.push("本次还有 " + gap + " 条未追加。");
     }
-    if (job?.status === "retry_wait" && state?.next_run) detail.push("下次运行 " + timeLabel(state.next_run) + "（北京时间）");
+    const next = retryTime();
+    if (next) detail.unshift("自动重试 " + timeLabel(next) + "（北京时间）");
     if (needsClear) detail.push("当前筛选隐藏了新增内容。");
     $("task-info").textContent = [...new Set(detail.filter(Boolean))].join("\n");
     if (job?.coverage?.length) {
       const list = document.createElement("details");
       const label = document.createElement("summary");
-      label.textContent = "来源进度 · " + job.coverage.length + " 个渠道";
+      const channels = new Set(job.coverage.map(item => item.channel || item.source_id));
+      label.textContent = "来源进度 · " + channels.size + " 个渠道";
       list.open = expanded;
       list.ontoggle = () => { if (list.isConnected) expanded = list.open; };
       list.append(label, job.coverage.map(coverageLabel).join("\n"));
       $("task-info").append(list);
     }
     $("task-stop").hidden = !active();
+    $("task-stop").textContent = waiting() ? "停止等待" : "停止";
     $("task-retry").hidden = !retry;
-    $("task-retry").textContent = job?.status === "retry_wait" ? "立即重试" : "手动重试";
+    $("task-retry").textContent = waiting() ? "立即重试" : "手动重试";
     $("task-read").hidden = !blocked;
     $("task-view").hidden = active() || job?.draft || !job?.first_new_card_id;
     $("task-view").textContent = needsClear ? "清除筛选并查看" : "查看新增内容 →";
@@ -131,7 +140,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
 
   function later() {
     clearTimeout(timer);
-    if (!expired && !blocked) timer = setTimeout(() => read(active()), active() ? 2000 : 300000);
+    if (expired || blocked) return;
+    const until = Date.parse(retryTime()) - Date.now();
+    const check = until > 0 ? Math.min(60000, until + 1000) : 60000;
+    timer = setTimeout(() => read(running()), running() ? 2000 : waiting() ? check : 300000);
   }
 
   function fail(error) {
@@ -147,9 +159,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   }
 
   function accept(result) {
+    if (result?.status === "retry_wait" && !eligibleDay(result)) result = null;
     if (result?.job_id !== job?.job_id) {
       expanded = needsClear = hiddenByUser = false;
-      compact = !busy && !active(result) && result?.status !== "failed";
+      compact = !busy && !["running","retry_wait","failed"].includes(result?.status);
     }
     job = result;
     blocked = false;
@@ -159,8 +172,9 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   async function receive(result) {
     if (!result?.job_id || !result.status) throw Error();
     const key = sequence;
+    if (result.status === "retry_wait") return refresh(key);
     accept(result);
-    if (active()) return;
+    if (running()) return;
     const latest = await request("/tasks" + scope);
     if (expired || key !== sequence) return;
     state = latest;
@@ -168,26 +182,30 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     await sync(result.day);
   }
 
+  async function refresh(key, conflict = false) {
+    const result = await request("/tasks" + scope);
+    if (expired || key !== sequence) return;
+    if (!result.today || !Number.isInteger(result.revision)) throw Error();
+    const previous = state;
+    state = result;
+    accept(result.job);
+    if (conflict || (previous && (previous.today !== state.today || previous.revision !== state.revision ||
+        previous.prepared !== state.prepared))) {
+      await sync(state.today, !conflict);
+    }
+  }
+
   async function read(poll = false, conflict = false) {
     if (busy || expired) return;
     clearTimeout(timer);
     const key = ++sequence;
     try {
-      const result = await request((poll ? jobPath(job) : "/tasks") + scope);
-      if (expired || key !== sequence) return;
       if (poll) {
+        const result = await request(jobPath(job) + scope);
+        if (expired || key !== sequence) return;
         if (result.job_id !== job.job_id) throw Error();
         await receive(result);
-      } else {
-        if (!result.today || !Number.isInteger(result.revision)) throw Error();
-        const previous = state;
-        state = result;
-        accept(result.job);
-        if (conflict || (previous && (previous.today !== state.today || previous.revision !== state.revision ||
-            previous.prepared !== state.prepared))) {
-          await sync(state.today, !conflict);
-        }
-      }
+      } else await refresh(key, conflict);
     } catch (error) {
       if (key !== sequence) return;
       if (poll && [404,409].includes(error.status) && error.code !== "stale_library") return read(false, true);
@@ -200,7 +218,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   async function submit(action) {
     if (expired || busy || !state) return;
     const start = action === "append" || action === "generate";
-    if (start && (active() || blocked)) return;
+    if (start && (running() || blocked)) return;
     const path = start ? "/tasks" : jobPath(job) + "/" + action;
     const data = {library_epoch:epoch};
     if (start) {
@@ -218,11 +236,19 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     sequence++;
     clearTimeout(timer);
     busy = true;
-    if (start) job = null;
+    if (start && !waiting()) job = null;
     hiddenByUser = compact = needsClear = false;
     $("task-error").textContent = "";
     redraw();
     try {
+      if (!start && waiting()) {
+        const selected = job;
+        await refresh(sequence);
+        if (expired || !waiting() || job.job_id !== selected.job_id || job.attempt !== selected.attempt) {
+          pending = null;
+          return;
+        }
+      }
       const result = await request(path, "POST", pending.body);
       if (expired) return;
       if (action === "append" && result?.job_id) {

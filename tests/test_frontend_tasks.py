@@ -27,6 +27,17 @@ const find = s => document.querySelector(s);
 responses.splice(0,1,ready,sample.issue);
 """
 
+WAITING = """
+const wait = {...job,action:"generate",automatic:true,status:"retry_wait",stage:"等待重试",
+  checked:1,total:4,next_retry_at:day+"T09:15:00+08:00"};
+const scheduled = {...state,job:wait,next_run:day+"T21:30:00+08:00"};
+Date.now=()=>Date.parse(day+"T09:14:40+08:00");
+let check, delay;
+const timer=window.setTimeout;
+window.setTimeout=(fn,ms,...args)=>ms>=2000 ? (check=fn,delay=ms,0) : timer(fn,ms,...args);
+taskReplies.push(scheduled);
+"""
+
 
 @unittest.skipUnless(browser.BROWSER, "无 Chromium 浏览器")
 class TaskTests(unittest.TestCase):
@@ -210,6 +221,56 @@ class TaskTests(unittest.TestCase):
           taskReplies.push({...state,job:{...job,status:"failed",stage:"任务中断",saved:2,reason:"重试补齐未完成的部分"}});
         """)
 
+    def test_retry_wait_time_and_resume(self):
+        self.run_reader("""
+          assert(!$("task-body").hidden && $("task-info").innerText.includes("09:15") &&
+                 !$("task-info").innerText.includes("21:30"),"显示自动重试时间，不混用常规计划");
+          assert(!$("append").disabled && $("task-meter").hidden && delay===21000 &&
+                 $("task-retry").innerText==="立即重试" && $("task-stop").innerText==="停止等待",
+                 "等待期间允许追加，到点只读状态");
+          taskReplies.push({...scheduled,job:{...wait,next_retry_at:null}});
+          await check();
+          assert(lastTask().path==="/tasks?epoch=e1" && delay===60000 && calls.length===2 &&
+                 !/09:15|21:30/.test($("task-info").innerText),"无重试时间不猜测，不刷新日报");
+          taskReplies.push(scheduled,{...wait,status:"running"});
+          $("task-retry").click(); $("task-retry").click(); await settle();
+          assert(taskCalls.filter(c=>c.method==="POST").length===1 && lastTask().path==="/tasks/job-1/retry" &&
+                 $("append").disabled && !$("task-meter").hidden && delay===2000,"确认原任务后立即重试一次");
+          taskReplies.push(wait,scheduled);
+          await check();
+          assert(!$("append").disabled && delay===21000 && calls.length===2,"重新等待解除锁定");
+          const stopped={...wait,status:"cancelled",stage:"已停止"};
+          taskReplies.push(scheduled,stopped,{...state,job:stopped}); responses.push(ready,sample.issue);
+          $("task-stop").click(); await settle();
+          assert(taskCalls.at(-2).path==="/tasks/job-1/cancel" && $("task-stop").hidden &&
+                 delay===300000 && !$("task-info").innerText.includes("09:15"),"停止等待后不再提示自动重试");
+        """, WAITING, width=375)
+
+    def test_retry_wait_rollover_and_library_change(self):
+        self.run_reader("""
+          const tomorrow="2026-12-27";
+          taskReplies.push({...scheduled,today:tomorrow,revision:0});
+          responses.push(ready);
+          $("task-retry").click(); await settle();
+          assert($("task").hidden && $("append").hidden && $("days").value===day &&
+                 taskCalls.every(c=>c.method==="GET"),"跨日保留往期，不提交昨日重试");
+          taskReplies.push({...scheduled,today:tomorrow,revision:0,job:{...wait,day:tomorrow,job_id:"job-2"}});
+          await check();
+          taskReplies.push({code:"stale_library",message:"切库"});
+          $("task-stop").click(); await settle();
+          assert($("task").hidden && $("reader-notice").innerText.includes("已切换") &&
+                 taskCalls.every(c=>c.method==="GET"),"切库后不停止旧库任务");
+        """, WAITING)
+
+    def test_retry_wait_allows_manual_append(self):
+        self.run_reader("""
+          taskReplies.push({...job,job_id:"manual"});
+          $("append").click(); await settle();
+          assert(lastTask().path==="/tasks" && lastTask().data.action==="append" &&
+                 taskCalls.length===2 && $("task-stop").innerText==="停止" &&
+                 $("task-retry").hidden && $("append").disabled,"等待时可直接追加并跟踪新任务");
+        """, WAITING)
+
     def test_restore_collapse_cancel_retry(self):
         self.run_reader("""
           assert(!$("task").hidden && $("append").disabled && !$("task-meter").hidden &&
@@ -270,12 +331,20 @@ class TaskTests(unittest.TestCase):
           assert($("append").hidden && $("check-update").textContent.includes("生成今日"),"过往不追加");
           const info = {day,sources:[{source_id:"arXiv",count:1,total:6,publishers:["甲"],channels:["榜单"],
             status:"partial",url:"javascript:void(0)",message:"截断"}],
-            coverage:[{channel:"榜单",status:"partial",covered:[job.started_at,job.started_at]}],
+            coverage:["08","12"].map(hour=>{
+              const t = minute => day+"T"+hour+":"+minute+":00+08:00";
+              return {channel:"榜单",status:"partial",requested:[t("00"),t("50")],
+                covered:[t("15"),t("50")],gaps:[[t("00"),t("15")]]};
+            }),
             leads:[{source_id:"X",phase:"未确认",title:"<img src=x>",url:"https://example.org/"}]};
           responses.push(info); $("directory").click(); await settle();
           assert(last().path==="/sources?epoch=e1&day="+day && $("catalog").open &&
                  $("catalog").textContent.includes("发现渠道 榜单") && $("catalog").textContent.includes("未核实") &&
                  !find("#catalog img,#catalog a[href^=javascript]"),"目录与线索安全显示");
+          const ranges=document.querySelectorAll("#catalog .credits p");
+          assert(ranges.length===2 && ["08","12"].every((hour,i)=>
+            ranges[i].textContent.includes("查询时段") && ranges[i].textContent.includes("已覆盖") &&
+            ranges[i].textContent.split("缺口 ")[1].includes(hour+":15")),"同名渠道分别保留覆盖与缺口");
           find(".source-links button").click();
           assert($("sources").value==="arXiv" && $("stories").children.length===1,"本期入口仅筛选");
           responses.push(info,{page:1,page_size:10,total:0,sources:["arXiv"],items:[],attachment_bytes:0,pdf_count:0});

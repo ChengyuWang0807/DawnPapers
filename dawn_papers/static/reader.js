@@ -655,8 +655,13 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       if (data.coverage?.length) {
         const list = node("details", "credits");
         list.append(node("summary", "", "各渠道覆盖与缺口 · 北京时间"));
+        const intervals = new Map();
+        for (const {channel} of data.coverage) intervals.set(channel, (intervals.get(channel) || 0) + 1);
         for (const item of data.coverage) {
           const lines = [coverageLabel(item)];
+          if (item.requested && intervals.get(item.channel) > 1) {
+            lines.push("查询时段 " + item.requested.map(timeLabel).join(" 至 "));
+          }
           if (item.covered) lines.push("已覆盖 " + item.covered.map(timeLabel).join(" 至 "));
           for (const gap of item.gaps ?? []) {
             if (Array.isArray(gap)) lines.push("缺口 " + gap.map(timeLabel).join(" 至 "));
