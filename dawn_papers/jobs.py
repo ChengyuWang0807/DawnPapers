@@ -14,7 +14,7 @@ from . import reading, store
 from .service import SetupError, STORAGE_ERRORS
 
 BEIJING = timezone(timedelta(hours=8))
-_PRIVATE = {"epoch", "runner", "topic", "settings_version", "automatic_key"}
+_PRIVATE = {"epoch", "runner", "topic", "settings_version", "automatic_key", "resume_items"}
 STOPPED = {"done", "cancelled", "failed"}
 
 
@@ -284,13 +284,18 @@ class Jobs:
                             raise SetupError("operation_conflict", "该任务已完成。")
                         start = job["status"] != "running"
                         if start:
+                            if job.get("settings_version") != lib.field_revisions:
+                                job.pop("resume_items", None)
                             job.update(attempt=job["attempt"] + 1, warnings=[], reason="", message="",
-                                       checked=0, total=0, found=0, coverage=[])
+                                       checked=0, total=0, found=0,
+                                       attempt_started_at=self.clock().isoformat(timespec="seconds"))
                 elif last and last["status"] == "running":
                     equivalent = (last["action"], last["day"], last["topic"], last["draft"]) == (
                         body["action"], body["day"], topic, draft)
                     requested = batch or lib.settings["append_count"]
-                    if not equivalent or (body["action"] == "append" and last["target"] != requested):
+                    same_count = (last["brief_target"] == min(requested, 3) if "brief_target" in last
+                                  else last["target"] == requested)
+                    if not equivalent or (body["action"] == "append" and not same_count):
                         raise SetupError("operation_conflict", "该资料库已有任务运行中。")
                     job, start = last, False
                 else:
@@ -332,10 +337,16 @@ class Jobs:
         revision = (snap["issue"] or {}).get("revision", 0)
         if body["revision"] != revision:
             raise SetupError("operation_conflict", "日报已有更新，请刷新后重试。")
+        extra = {}
         if action == "append":
             if not revision and not topic:
                 raise SetupError("operation_conflict", "请先生成今日日报。")
             target = batch or lib.settings["append_count"]
+            if topic:
+                from . import collect, lookup
+                terms, paper_only = lookup._queries(topic)
+                if not paper_only and collect.reset_scope(terms[0]):
+                    extra["brief_target"], target = min(3, target), 0
         else:
             count = publication.draft_count(db, day) if draft else snap["initial_saved"]
             target = max(0, (batch or lib.settings["initial_limit"]) - count)
@@ -344,7 +355,7 @@ class Jobs:
                     total=0, first_new_card_id=None, warnings=[], coverage=[], attempt=1,
                     started_at=self.clock().isoformat(timespec="seconds"), topic=topic,
                     automatic=bool(automatic_key), automatic_key=automatic_key, draft=draft,
-                    message="", usage={})
+                    message="", usage={}, **extra)
 
     def _eligible(self, job, lib):
         when = self.clock().date() + timedelta(days=int(job["draft"]))
@@ -431,6 +442,8 @@ class Task:
                         later = self.clock() + timedelta(minutes=preferences.get("retry_minutes", 15))
                         status = "retry_wait"
                         self.job["next_retry_at"] = later.isoformat(timespec="seconds")
+                if status == "done":
+                    self.job.pop("resume_items", None)
                 self.job.update(status=status, reason=reason, message="",
                                 stage={"failed": "未全部完成", "done": "已完成", "retry_wait": "等待重试",
                                        "cancelled": "已停止"}[status])

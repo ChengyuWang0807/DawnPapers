@@ -291,7 +291,10 @@ def write_cards(candidates, context, *, progress, cancelled, runner=None) -> dic
                 except (TypeError, ValueError):
                     skipped = True
             if raw["cards"] and not any(key in complete for key in excerpts):
-                raise ai_cli.InvalidResult
+                if not seen:
+                    raise ai_cli.InvalidResult
+                # 已定位到候选、逐条内容未通过，允许后续候补继续。整份响应无法识别时才重试。
+                result["warning"] = "本批卡片输出不合格，已跳过未通过原文校验的内容。"
         except ai_cli.Cancelled:
             return dict(cards=[], warning=_CANCEL)
         except _FAILURES as exc:

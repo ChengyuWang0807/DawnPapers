@@ -182,6 +182,13 @@ Path('result.json').write_text('{"cards":[]}', encoding='utf-8')
         def events(*items):
             return b"\n".join(json.dumps(i).encode() for i in items)
 
+        for suffix in (" (request timed out)", " - request timed out", ": request timed out"):
+            notice = dict(reconnect, message="Reconnecting... 3/5" + suffix)
+            self.assertEqual(ai_cli._usage(events(start, notice, answer, done), final=b'{"cards":[]}'),
+                             {"output_tokens": 14})
+            with self.assertRaises(ai_cli.InvocationFailed) as bad:
+                ai_cli._usage(events(start, notice, {"type": "turn.failed"}))
+            self.assertEqual(bad.exception.category, "network")
         stream = events(start, reconnect, dict(reconnect, message="Reconnecting… 2/5"), answer, done)
         program = ("import sys\nfrom pathlib import Path\n"
                    "Path('result.json').write_text('{\"cards\":[]}')\n"
@@ -197,6 +204,7 @@ Path('result.json').write_text('{"cards":[]}', encoding='utf-8')
             (start, reconnect, answer), (start, reconnect, {"type": "turn.failed"}, answer, done),
             (start, reconnect, {"type": "turn.cancelled"}, answer, done),
             (start, dict(reconnect, message="Reconnecting... 1/5 arbitrary"), answer, done),
+            (start, dict(reconnect, message="Reconnecting... 1/5 (request timed out) xxx"), answer, done),
             (start, dict(reconnect, message="Reconnecting... 9/5"), answer, done),
             (start, dict(reconnect, fatal=True), answer, done),
             (start, {"type": "error", "message": "unexpected"}, answer, done),

@@ -131,7 +131,7 @@ _FAILURE_PATTERNS = {
     "login": (r"\b(?:not logged in|login required|authentication required|"
               r"please (?:log out and )?(?:sign in|log in|login)|please run [`'\"]?codex login)\b"),
     "network": (r"\b(?:stream disconnected|connection (?:reset|refused|closed|timed out)|"
-                r"network (?:is )?unreachable|error sending request for url|failed to connect|"
+                r"network (?:is )?unreachable|request timed out|error sending request for url|failed to connect|"
                 r"service (?:temporarily )?unavailable|bad gateway|gateway timeout|"
                 r"(?:http|status)[: ]+50[234])\b"),
 }
@@ -188,8 +188,11 @@ def _usage(output, *, final=None):
         if kind == "error":
             # 只识别 CLI 在同一轮内部重连的进度提示。应用本身不重发。
             message = event.get("message")
-            progress = re.fullmatch(r"Reconnecting(?:\.\.\.|…) ([1-9]\d?)/([1-9]\d?)",
-                                    message if isinstance(message, str) else "")
+            progress = re.fullmatch(
+                r"Reconnecting(?:\.\.\.|…) ([1-9]\d?)/([1-9]\d?)"
+                r"(?: \(request timed out\)|(?: - |: |\r?\n)request timed out)?",
+                message if isinstance(message, str) else "",
+            )
             if (not started or set(event) != {"type", "message"} or not progress
                     or int(progress[1]) > int(progress[2])):
                 raise _invocation_failure(output)

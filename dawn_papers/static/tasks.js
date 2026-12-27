@@ -49,7 +49,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     const amount = options.open && count.value && count.validity.valid ? count.value : settings.append_count;
     const targeted = paused() || (options.open && topic.value.trim());
     const prefix = targeted && displayed()?.day !== state?.today ? "为今天生成 " : targeted ? "按主题再加 " : "再加 ";
-    append.textContent = prefix + amount + " 条";
+    const term = topic.value.trim().normalize("NFKC").replace(/\s/g, "").replace(/^查一下/, "");
+    const reset = /^(?:codex|chatgpt|openai|gemini|antigravity|claude|claudecode)?的?(?:(?:用量|额度|配额|次数|usage|quota|limit)?(?:重置|reset)|重置(?:额度|配额)|(?:额度|配额)刷新)$/i;
+    append.textContent = options.open && reset.test(term)
+      ? "核对重置并追加短讯" : prefix + amount + " 条";
   }
   form.oninput = () => { checkTopic(); caption(); };
   options.ontoggle = () => {
@@ -79,7 +82,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     toggle.setAttribute("aria-expanded", String(!compact));
     $("task-body").hidden = compact;
     if (panel.hidden) return;
-    const kind = job?.action === "append" ? "追加" : "出刊";
+    const kind = job?.brief_target ? "重置核验" : job?.action === "append" ? "追加" : "出刊";
     const status = {running:"进行中", done:"已完成", failed:"失败", cancelled:"已停止", retry_wait:"等待重试"};
     const retry = ["retry_wait","failed","cancelled"].includes(job?.status) && eligibleDay(job);
     toggle.textContent = (job ? kind + " · " + status[job.status] : "出刊任务") +
@@ -91,11 +94,11 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (measured) counts.push("已核验 " + job.checked + " / " + job.total);
     meter.hidden = !running() || !measured;
     if (measured) { meter.max = job.total; meter.value = job.checked; }
-    if (Number.isInteger(job?.saved)) counts.push("已" + (job.action === "append" ? "追加 " : "保存 ") + job.saved + " 条");
+    if (!job?.brief_target && Number.isInteger(job?.saved)) counts.push("已" + (job.action === "append" ? "追加 " : "保存 ") + job.saved + " 条");
     if (job?.briefs) counts.push("短讯 " + job.briefs + " 条");
     if (Number.isInteger(job?.pdf_count)) counts.push("PDF " + job.pdf_count + " 份");
-    const seconds = Math.floor(((running() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.started_at)) / 1000);
-    if (seconds >= 0) counts.push("用时 " + (seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : "") + seconds % 60 + " 秒");
+    const seconds = Math.floor(((running() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.attempt_started_at || job?.started_at)) / 1000);
+    if (seconds >= 0) counts.push((job?.attempt_started_at ? "本次重试用时 " : "用时 ") + (seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : "") + seconds % 60 + " 秒");
     $("task-count").textContent = counts.join(" · ");
     const gap = job?.target - job?.saved;
     const detail = [job?.message, job?.reason, ...(job?.warnings ?? [])];

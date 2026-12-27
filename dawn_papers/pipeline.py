@@ -128,6 +128,11 @@ class Editor:
                 terms, paper_only = public_queries(task.job["topic"])
                 terms = local_phrases(terms)
             self.paper_only = paper_only
+            self.reset = collect.reset_scope(terms[0]) if task.job.get("brief_target") else ()
+            if self.reset:
+                # 先严格核对产品范围，避免英文原帖因中文主题词而掉出候选。
+                self.pool = [i for i in self.pool if i["kind"] == "brief" and collect.reset_match(i, self.reset)]
+                terms.extend(["reset", "重置", "额度刷新", "配额刷新"])
             if paper_only:
                 self.pool = [row for row in self.pool if row["material"] == "paper"]
             self.cursors = snap["cursors"]
@@ -137,7 +142,7 @@ class Editor:
                                 research_preference=lib.settings["research_preference"],
                                 feedback=snap["feedback"], topic=terms[0], topic_aliases=terms[1:],
                                 target=task.remaining,
-                                allow_briefs=not self.append and "AI 产品" in lib.settings["directions"])
+                                allow_briefs=bool(self.reset or (not self.append and "AI 产品" in lib.settings["directions"])))
             self.directory = folder
             self.previous = snap["previous"]
             saved = (self.original or {}).get("cards", [])
@@ -181,7 +186,7 @@ class Editor:
             task.warning(f"{skipped} 条候选缺少有效出处或元数据，已跳过。")
         with task.transaction(write=True) as (db, _, _):
             publication.remember(db, self.day, rows, coverage, targeted=bool(queries))
-            task.job["coverage"].extend(coverage)
+            task.job["coverage"] = publication._coverage(task.job["coverage"], coverage)
         self.read()
         task.update(found=len(self.seen))
         failed = sum(c["status"] == "failed" for c in coverage)
@@ -239,7 +244,7 @@ class Editor:
         originals = [i for i in news if i["source_id"] == "X"]
         official = [i for i in news if i["source_id"] != "X"]
         # 官方发布日志可复用采集刚读取的正文，避免再次联网。
-        pending = originals[:4] + official[:8] + status[:3]
+        pending = evidence.post_batch(originals) + official[:8] + status[:3]
         if pending:
             task.update(stage="核对产品公告", message="", total=task.job["total"] + len(pending))
             for item in pending:
@@ -310,7 +315,10 @@ class Editor:
                 item = pending.pop(0)
                 if item["kind"] == "brief":
                     updating = self.previous.get(item["work_id"]) in self.brief_ids
-                    if updating or self.brief_count + sum(i["kind"] == "brief" for i in batch) < 3:
+                    queued = sum(i["kind"] == "brief" for i in batch)
+                    if self.reset and task.job["briefs"] + queued >= task.job["brief_target"]:
+                        continue
+                    if updating or self.brief_count + queued < 3:
                         batch.append(item)
                 elif need:
                     batch.append(item)
@@ -327,7 +335,9 @@ class Editor:
                     checked.append(verified)
             if not checked:
                 continue
-            task.update(stage="根据原文写卡", message="")
+            # 只记录待写的编号与方向。正文、偏好和模型输入不复制到进度里。
+            todo = [[i["event_id"], i["direction"]] for i in checked + pending]
+            task.update(stage="根据原文写卡", message="", resume_items=todo)
             results = ai.write_cards(checked, dict(self.context, target=len(checked)),
                                      progress=task.progress, cancelled=task.cancelled)
             _record(task, results)
@@ -341,6 +351,7 @@ class Editor:
             if interrupted:
                 self.model_failed = True
                 break
+            task.update(resume_items=[])
 
     def candidates(self):
         self.context["target"] = self.task.remaining
@@ -374,19 +385,42 @@ class Editor:
             self.compose([by_id[key] for key in result.get("alternates", []) if key in by_id])
         self.read()
 
+    def _fulfilled(self):
+        job = self.task.job
+        if self.reset:
+            return job["briefs"] >= job["brief_target"]
+        return not self.task.remaining and bool(job["saved"] or job["briefs"])
+
     def run(self):
         task = self.task
         self.read()
         if task.job["attempt"] > 1 and self.original and not self.draft:
             # 上次也许在数据库提交后、写入离线副本前退出。补导不再调用模型。
             self.export()
-            if not task.remaining and (task.job["saved"] or task.job["briefs"]):
+            if self._fulfilled():
                 return "done", "已核对上次保存的内容及离线副本。"
         task.update(found=len(self.seen))
-        if not self.append:
-            self.scan([])
+        pending = task.job.get("resume_items")
+        if pending:
+            # 重试会重新过滤已刊内容、失效附件及不符合当前偏好的条目。
+            by_id = {i["event_id"]: i for i in self.candidates()}
+            task.update(stage="继续上次已选的内容", message="")
+            self.compose([dict(by_id[key], direction=direction) for key, direction in pending if key in by_id])
+            self.read()
+            if not self.model_failed and self._fulfilled():
+                return "done", "已继续完成上次选中的内容。"
+        if self.reset and not self.model_failed:
+            self.scan(_queries(self.context))
             self.briefs()
-        if self.append or task.job["attempt"] > 1:
+        elif not self.append and not self.model_failed and not pending:
+            covered = task.job["coverage"]
+            reuse = (task.job["attempt"] > 1 and task.job["saved"] and covered and
+                     not any(c["status"] == "failed" for c in covered) and
+                     sum(i["kind"] == "regular" for i in self.candidates()) >= task.remaining)
+            if not reuse:
+                self.scan([])
+                self.briefs()
+        if not self.model_failed and (self.append or task.job["attempt"] > 1):
             ready = [i for i in self.candidates() if i.get("written")
                      and artifacts.reusable(self.directory, i)]
             if ready and task.remaining:
@@ -418,12 +452,22 @@ class Editor:
         if self.draft and self.touched:
             task.update(first_new_card_id=None)
         outages = [r for r in task.job["coverage"] if r["status"] == "failed"]
-        if self.model_failed and (task.remaining or not self.touched):
+        if self.model_failed and (not self._fulfilled() or not self.delta):
             return "failed", "已保留核实过的资料，重试只补本次缺额。"
         if task.remaining and (outages or self.failed_checks):
             return "failed", "部分来源或原文暂不可用，可重试补齐本次缺额。"
         if task.remaining:
             return "done", self.empty_reason or "本次没有更多符合要求且可核实的内容。"
+        if self.reset:
+            if self.delta:
+                return "done", "已按原文保存产品短讯，个人额度请在用量页确认。"
+            if self.failed_checks:
+                return "failed", "部分原文未能核实，可重试核对重置消息。"
+            if outages and len(outages) == len(task.job["coverage"]):
+                return "failed", "重置消息来源暂不可用，不代表没有重置。"
+            if self.brief_count >= 3:
+                return "done", "本期已有 3 条产品短讯，可在信息源目录核对其他线索。"
+            return "done", "未找到可新增的重置公告，原文待核的线索可在信息源目录查看。"
         if not self.delta:
             if outages and len(outages) == len(task.job["coverage"]):
                 return "failed", "暂时无法连接公开来源，原日报已保留。"

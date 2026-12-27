@@ -182,11 +182,50 @@ class PipelineTests(TempLibrary):
         self.assertTrue(any("超时" in w for w in result["warnings"]))
         self.assertFalse(any("未通过核验" in w for w in result["warnings"]))
         earlier = self.issue()["cards"]
+        self.assertNotIn("resume_items", result)
         self.model.side_effect = model
+        self.model.reset_mock()
+        self.fetcher.reset_mock()
         saved = self.control(result["job_id"])
+        self.fetcher.assert_not_called()
+        self.assertTrue(all("target" not in json.loads(c.args[0].splitlines()[-1])
+                            for c in self.model.call_args_list))
         self.assertEqual((saved["saved"], saved["pdf_count"]), (10, 10))
         self.assertEqual(len(self.issue()["cards"]), 10)
         self.assertEqual(self.issue()["cards"][:len(earlier)], earlier)
+
+    def test_unverified_batch_is_skipped_without_losing_valid_candidates(self):
+        rejected = []
+        def first_bad(prompt, schema, **kwargs):
+            result, usage = model(prompt, schema)
+            if "cards" in result and not rejected:
+                for c in result["cards"]:
+                    rejected.extend(c["event_ids"])
+                    c["evidence_ids"] = ["invented"]
+            return result, usage
+        self.model.side_effect = first_bad
+        result = self.generate(batch(30))
+        self.assertEqual((result["status"], result["saved"]), ("done", 10))
+        self.assertTrue(rejected)
+        self.assertTrue(any("输出不合格" in text for text in result["warnings"]))
+        for card in self.issue()["cards"]:
+            self.assertNotIn(card["event_ids"][0], rejected)
+
+    def test_settings_change_on_retry_filters_previous_choices(self):
+        def interrupted(prompt, schema, **kw):
+            if "target" in json.loads(prompt.splitlines()[-1]):
+                return model(prompt, schema)
+            raise TimeoutError
+
+        self.model.side_effect = interrupted
+        result = self.generate(batch(12))
+        self.assertEqual(result["status"], "failed")
+        self.save(research_preference="不看 Agent")
+        self.fetcher.return_value = ([], [report()])
+        self.model.side_effect = model
+        updated = self.control(result["job_id"])
+        self.assertEqual(updated["saved"], 0)
+        self.assertFalse(self.manager.bootstrap()["issue_days"])
 
     def test_no_model_no_empty_issue_no_fake_result(self):
         self.model.side_effect = FileNotFoundError
@@ -197,6 +236,45 @@ class PipelineTests(TempLibrary):
         self.assertNotIn("登录", result["reason"])
         self.assertFalse(self.manager.bootstrap()["issue_days"])
         self.assertFalse((self.folder / "reports").exists())
+
+    def test_explicit_reset_request_checks_only_matched_posts_with_separate_count(self):
+        self.generate(batch(12))
+        self.save(directions=[])
+        rows = []
+        for n, (product, handle) in enumerate([("Antigravity", "_mohansolo"), ("Codex", "thsottiaux"),
+                                                ("Codex", "thsottiaux")]):
+            key = str(1900000000000000000 + n)
+            rows.append(dict(batch(1, "公告", "product", "brief")[0], source_id="X", product=product,
+                             publisher=handle, original_title="额度重置线索", external_id=key,
+                             url=f"https://x.com/{handle}/status/{key}"))
+        self.fetcher.return_value = (rows + batch(2, "重置"), [report()])
+        self.verify.reset_mock()
+
+        def verified(row, folder, **options):
+            row.update(original_title="We will reset Codex usage tomorrow.", excerpt="Codex reset tomorrow.")
+            return verify(row, folder)
+        self.verify.side_effect = verified
+        result = self.append(count=1, topic="Codex 额度重置")
+        self.assertEqual((result["status"], result["target"], result["saved"], result["briefs"]),
+                         ("done", 0, 0, 1))
+        self.assertEqual(self.fetcher.call_args.kwargs["queries"], ["Codex 额度重置"])
+        self.assertEqual(self.verify.call_count, 2)
+        self.assertTrue(all(call.args[0]["product"] == "Codex" for call in self.verify.call_args_list))
+        self.assertEqual(len(self.issue()["cards"]), 11)
+        self.assertEqual(self.issue()["cards"][-1]["kind"], "brief")
+        self.assertEqual(self.manager.bootstrap()["settings"]["directions"], [])
+
+    def test_no_reset_leads_never_falls_back_to_unrelated_search_or_model(self):
+        self.generate(batch(10))
+        self.model.reset_mock()
+        self.fetcher.reset_mock()
+        self.fetcher.return_value = ([], [report()])
+        result = self.append(topic="Gemini额度重置")
+        self.model.assert_not_called()
+        self.assertEqual(self.fetcher.call_count, 1)
+        self.assertEqual(result["saved"] + result["briefs"], 0)
+        self.assertIn("重置", result["reason"])
+        self.assertEqual(len(self.issue()["cards"]), 10)
 
     def test_one_off_topic_crosses_switch_and_does_not_persist(self):
         self.generate(batch(12))
