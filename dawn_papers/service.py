@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 from threading import Lock
 
-from . import store
+from . import reading, store
 from .automation import automatic_directions
 
 
@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STORAGE_ERRORS = (OSError, ValueError, sqlite3.Error, RuntimeError)
 ERRORS = {
     "forbidden": (403, "请重新打开本机页面。"),
-    "not_found": (404, "未找到该期日报或附件。"),
+    "not_found": (404, "未找到该期日报、卡片或附件。"),
     "pick_invalid": (409, "目录或选择已变化，请重新选择资料库。"),
     "picker_busy": (409, "已有文件夹选择窗口，请先完成选择。"),
     "field_conflict": (409, "设置已在另一页面修改，请重新核对。"),
@@ -47,6 +47,30 @@ def _id():
 
 def _valid_id(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def _feedback_changes(card_id, body):
+    fields = {"favorite", "interest"} & body.keys()
+    expected = body.get("field_revisions")
+    if (not reading._valid_id(card_id) or not fields
+            or body.keys() != fields | {"library_epoch", "operation_id", "field_revisions"}
+            or not isinstance(expected, dict) or expected.keys() != fields
+            or any(type(n) is not int or n < 0 for n in expected.values())
+            or ("favorite" in body and type(body["favorite"]) is not bool)
+            or body.get("interest") not in (None, "interested", "dismissed")):
+        raise SetupError("invalid_input")
+    return {field: body[field] for field in fields}
+
+
+def _issue_with_feedback(db, directory, day):
+    from . import feedback
+
+    issue = reading.read_issue(db, directory, day)
+    if issue is not None:
+        values = feedback.read_feedback(db, [card["card_id"] for card in issue["cards"]])
+        if values:
+            issue["feedback"] = values
+    return issue
 
 
 def _ready(location, library):
@@ -153,19 +177,31 @@ class SetupService:
                 pass  # 失联或无法识别时停止，禁止新建替代库。
             yield allowed
 
-    def read(self, lookup, key, epoch):
+    def _active_location(self, epoch):
+        location = self._location()
+        if location is None:
+            raise SetupError("unavailable")
+        if location["library_epoch"] != epoch:
+            raise SetupError("stale_library")
+        return location
+
+    def search(self, params, epoch):
+        from . import library
+
+        return self.read(library.search, params, epoch, allow_empty=True)
+
+    def issue(self, day, epoch):
+        return self.read(_issue_with_feedback, day, epoch)
+
+    def read(self, lookup, key, epoch, *, allow_empty=False):
         with self.lock:
             try:
-                location = self._location()
-                if location is None:
-                    raise SetupError("unavailable")
-                if location["library_epoch"] != epoch:
-                    raise SetupError("stale_library")
+                location = self._active_location(epoch)
                 directory = Path(location["path"])
                 with store.open_library(directory) as (db, library):
                     if library.library_id != location["library_id"]:
                         raise SetupError("unavailable")
-                    result = lookup(db, directory, key) if library.issue_days else None
+                    result = lookup(db, directory, key) if allow_empty or library.issue_days else None
             except STORAGE_ERRORS as exc:
                 raise SetupError("unavailable") from exc
         if result is None:
@@ -323,11 +359,35 @@ class SetupService:
             raise SetupError("field_conflict") from exc
         return _ready(location, library)
 
-    def write(self, action, body):
+    def _feedback(self, body, card_id, changes, previous):
+        from . import feedback
+
+        location = self._active_location(body["library_epoch"])
+        if previous and location["library_id"] != previous[2]:
+            raise SetupError("stale_library")
+        try:
+            with store.open_library(Path(location["path"]), writable=not previous) as (db, current):
+                if current.library_id != location["library_id"]:
+                    raise SetupError("unavailable")
+                if not current.issue_days:
+                    raise SetupError("not_found")
+                if previous:
+                    records = feedback.read_feedback(db, [card_id])
+                    return records.get(card_id) or feedback.empty_feedback(card_id), location
+                result = feedback.update_feedback(db, card_id, changes, body["field_revisions"],
+                                                  body["operation_id"])
+        except KeyError as exc:
+            raise SetupError("not_found") from exc
+        except store.FieldConflict as exc:
+            raise SetupError("field_conflict", "反馈已在另一页面修改，请重新核对。") from exc
+        return result, location
+
+    def write(self, action, body, card_id=None):
         op = body.get("operation_id")
         if not _valid_id(op):
             raise SetupError("invalid_input")
-        request = (action, json.dumps(body, sort_keys=True))
+        changes = _feedback_changes(card_id, body) if action == "feedback" else None
+        request = (action, card_id, json.dumps(body, sort_keys=True))
         with self.lock:
             previous = self.operations.get(op)
             if previous and previous[0] != request:
@@ -340,18 +400,22 @@ class SetupService:
                 _, origin = self._require(epoch)
                 self._confirmation(body, origin)
             elif not self.config_dir.is_dir():
+                if action == "feedback":
+                    raise SetupError("unavailable")
                 self._require(epoch, "ready")
             with store.write_lock(self.config_dir):
-                if previous:
+                if action == "feedback":
+                    result, location = self._feedback(body, card_id, changes, previous)
+                elif previous:
                     current, location = self._require(previous[1], "ready")
                     if location["library_id"] != previous[2]:
                         raise SetupError("stale_library")
                     return current
-                if action == "confirm":
+                elif action == "confirm":
                     _, origin = self._require(epoch)
                     result, location = self._confirm(body, origin)
                 else:
                     _, location = self._require(epoch, "ready")
                     result = self._patch(body, location)
-                self.operations[op] = (request, result["library_epoch"], location["library_id"])
+                self.operations[op] = (request, location["library_epoch"], location["library_id"])
                 return result

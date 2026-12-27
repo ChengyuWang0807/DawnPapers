@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import reading
+from . import reading, store
 from .service import SetupError, SetupService, STORAGE_ERRORS
 
 
@@ -82,6 +82,32 @@ def _epoch(request):
     return values[0]
 
 
+def _library_params(request):
+    query = request.query_params
+    allowed = {"epoch", "q", "direction", "source_id", "day", "view", "pdf", "page"}
+    if set(query) - allowed or len(query.multi_items()) != len(query):
+        raise SetupError("invalid_input")
+    params = {k: v for k, v in query.items() if k != "epoch" and v.strip()}
+    if (("direction" in params and params["direction"] not in store.DEFAULTS["directions"])
+            or ("day" in params and not reading._valid_day(params["day"]))
+            or params.get("view", "all") not in ("all", "favorite", "interested", "dismissed")
+            or params.get("pdf", "0") not in ("0", "1")):
+        raise SetupError("invalid_input")
+    if "pdf" in params:
+        params["pdf"] = params["pdf"] == "1"
+    if "page" in params:
+        page = params["page"]
+        if not page.isascii() or not page.isdigit():
+            raise SetupError("invalid_input")
+        try:
+            params["page"] = int(page)
+        except ValueError as exc:
+            raise SetupError("invalid_input") from exc
+        if params["page"] < 1:
+            raise SetupError("invalid_input")
+    return params
+
+
 def create_app(config_dir=None, picker=None, opener=None):
     """测试显式传入独立配置目录与无参选择器，取消返回 None 或空字符串。"""
     if config_dir is None:
@@ -110,7 +136,11 @@ def create_app(config_dir=None, picker=None, opener=None):
 
     @app.get("/issues/{day:path}")
     def issue(day: str, request: Request):
-        return JSONResponse(service.read(reading.read_issue, day, _epoch(request)))
+        return JSONResponse(service.issue(day, _epoch(request)))
+
+    @app.get("/library")
+    def search(request: Request):
+        return JSONResponse(service.search(_library_params(request), _epoch(request)))
 
     @app.api_route("/assets/{asset_id:path}", methods=["GET", "HEAD"])
     def asset(asset_id: str, request: Request):
@@ -123,7 +153,7 @@ def create_app(config_dir=None, picker=None, opener=None):
                                  headers=headers,
                                  background=BackgroundTask(stream.close))
 
-    async def execute(action, request):
+    async def execute(action, request, card_id=None):
         body = await _body(request)
         try:
             if action == "pick":
@@ -132,7 +162,7 @@ def create_app(config_dir=None, picker=None, opener=None):
             if action == "open":
                 await run_in_threadpool(service.open_folder, body)
                 return Response(status_code=204)
-            return await run_in_threadpool(service.write, action, body)
+            return await run_in_threadpool(service.write, action, body, card_id)
         except STORAGE_ERRORS as exc:
             raise SetupError("unavailable", "资料库或本机配置不可用，请检查后重试。") from exc
 
@@ -151,6 +181,12 @@ def create_app(config_dir=None, picker=None, opener=None):
     @app.patch("/settings")
     async def settings(request: Request):
         return await execute("settings", request)
+
+    @app.patch("/feedback/{card_id:path}")
+    async def update_feedback(card_id: str, request: Request):
+        if request.query_params:
+            raise SetupError("invalid_input")
+        return await execute("feedback", request, card_id)
 
     @app.get("/")
     def index():
