@@ -67,7 +67,7 @@ class PublicationTests(unittest.TestCase):
         before = (self.root / store.DATABASE).read_bytes()
         with store.open_library(self.root) as (db, _):
             self.assertEqual(pub.snapshot(db, DAY), dict(issue=None, initial_saved=0,
-                             used=[], previous={}, feedback=[], cursors={}))
+                             used=[], previous={}, previous_times={}, feedback=[], cursors={}))
             self.assertEqual(pub.pool(db, DAY), [])
             self.assertEqual(pub.draft_count(db, DAY), 0)
             self.assertEqual(pub.promote(db, self.root, DAY)["revision"], 0)
@@ -463,3 +463,138 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(pub.pool(db, NEXT), [verified | dict(heat=20, discovered_via=["A", "B"])])
                 self.assertEqual(pub.pool(db, DAY), [verified])
                 db.rollback()
+
+    def test_previous_times_and_chronology_use_exact_instants_and_ignore_unknown(self):
+        current, older = entry("latest", "repo"), entry("old", "repo")
+        current["card"].update(event_at="2026-12-26T23:30:00-08:00", version="v3")
+        older["card"].update(event_at="2026-12-27T15:00:00+08:00", version="v2")
+        unknown = entry("undated", "unknown")
+        unknown["card"]["event_at"] = None
+        self.write([current, older, unknown])
+        self.assertEqual(self.read()["previous_times"], {"repo": current["card"]["event_at"]})
+        self.assertFalse(self.write([older], day=NEXT, append=True)["changed"])
+        self.assertIsNone(self.read(NEXT)["issue"])
+        other = entry("other", "repo")
+        other["card"].update(event_at=None, published_at="2026-12-27T07:31:00Z", version="v4")
+        self.assertEqual(self.write([older, other], day=NEXT, limit=1)["saved"], 1)
+        self.assertEqual(self.read()["previous_times"], {"repo": "2026-12-27T07:31:00Z"})
+        self.assertEqual(self.read(NEXT)["issue"]["cards"][0]["follow_up_to"], "c-latest")
+        older["card"].update(event_at=None, published_at="2026-12-27T07:30:30Z")
+        self.assertFalse(self.write([older], day=NEXT)["changed"])
+
+    def test_draft_promotion_rechecks_work_time_and_version(self):
+        early, later = entry("night", "repo"), entry("new", "repo")
+        early["card"].update(event_at="2026-12-25T11:00:00Z", version="v1.0")
+        later["card"].update(event_at="2026-12-26T11:00:00Z", version="v2.0")
+        self.write([early], day=NEXT, draft=True)
+        self.assertEqual(self.read()["previous_times"], {})
+        self.write([later], append=True)
+        with store.open_library(self.root, writable=True) as (db, _):
+            self.assertFalse(pub.promote(db, self.root, NEXT)["changed"])
+            self.assertFalse(pub.has_draft(db, NEXT))
+        self.assertIsNone(self.read(NEXT)["issue"])
+
+    def test_same_version_under_different_ids_and_real_correction(self):
+        a, b = entry("release", "repo"), entry("blog", "repo")
+        a["evidence"][0]["version"] = "v1.2.0"
+        b["card"].update(version="1.2.0", event_at="2026-12-28T01:00:00Z")
+        self.write([a])
+        self.assertFalse(self.write([b], day=NEXT)["changed"])
+        b["card"]["phase"] = "更正"
+        result = self.write([b], day=NEXT, limit=0)
+        self.assertEqual((result["saved"], result["changed"]), (0, True))
+        self.assertEqual(self.read(NEXT)["issue"]["cards"][0]["follow_up_to"], "c-release")
+        wrong = entry("incorrect")
+        wrong["card"]["version"] = "v1"
+        wrong["evidence"][0]["version"] = "v2"
+        with self.assertRaises(ValueError):
+            self.write([wrong])
+
+    def test_legacy_index_times_derived_read_only_then_upgraded(self):
+        first = entry("a", "work")
+        first["card"]["version"] = "v2"
+        self.write([first])
+        with store.open_library(self.root, writable=True) as (db, _):
+            db.execute("""UPDATE publication_index SET body=json_remove(body,'$.cards[0][5]','$.cards[0][4]')""")
+        self.assertEqual(self.read()["previous_times"], {"work": first["card"]["event_at"]})
+        with store.open_library(self.root) as (db, _):
+            self.assertEqual(db.execute("SELECT json_array_length(body,'$.cards[0]') FROM publication_index").fetchone()[0], 4)
+        clone = entry("alternate", "work")
+        clone["card"]["version"] = "V2"
+        self.assertFalse(self.write([clone], day=NEXT)["changed"])
+        self.write([entry("different")], day=NEXT)
+        with store.open_library(self.root) as (db, _):
+            self.assertEqual(db.execute("SELECT min(json_array_length(body,'$.cards[0]')) FROM publication_index").fetchone()[0], 6)
+
+    def test_unknown_time_does_not_clear_last_known_and_brief_can_advance(self):
+        first, second = entry("notice", "product", "预告"), entry("done", "product", "兑现")
+        for actual in (first, second):
+            actual["card"]["version"] = "v1"
+        second["card"]["event_at"] = NEXT + "T01:00:00Z"
+        self.write([first])
+        self.assertTrue(self.write([second], limit=0)["changed"])
+        state = self.read()
+        self.assertEqual(state["previous_times"]["product"], second["card"]["event_at"])
+        self.assertEqual(len(state["issue"]["cards"]), 1)
+        self.assertEqual(state["issue"]["cards"][0]["phase"], "兑现")
+        self.assertFalse(self.write([first])["changed"])
+        a, b = entry("dated", "work"), entry("unknown", "work")
+        b["card"]["event_at"] = None
+        self.write([a, b])
+        self.assertEqual(self.read()["previous_times"]["work"], a["card"]["event_at"])
+
+    def test_forget_pending_is_day_scoped_idempotent_and_transactional(self):
+        original, correct = candidate("guess-v1"), candidate("actual-v2")
+        correct.update(work_id=original["work_id"], verification="verified", version="v2",
+                       evidence=entry("actual-v2")["evidence"])
+        with store.open_library(self.root, writable=True) as (db, _):
+            self.assertFalse(pub.forget_pending(db, DAY, "guess-v1"))
+            pub.remember(db, DAY, [original], [])
+            pub.remember(db, NEXT, [original], [])
+        with store.open_library(self.root, writable=True) as (db, _):
+            self.assertTrue(pub.forget_pending(db, DAY, "guess-v1"))
+            db.rollback()
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, DAY, [correct], [])
+            self.assertTrue(pub.forget_pending(db, DAY, "guess-v1"))
+            self.assertFalse(pub.forget_pending(db, DAY, "guess-v1"))
+            self.assertFalse(pub.forget_pending(db, DAY, "actual-v2"))
+            self.assertEqual(pub.pool(db, DAY), [correct])
+            self.assertEqual(pub.pool(db, NEXT), [original])
+
+    def test_forget_pending_never_removes_published_or_verified(self):
+        self.write([entry("published")])
+        rows = [candidate("published"), candidate("verified") | {"verification": "verified"},
+                candidate("proof") | {"evidence": entry("proof")["evidence"]}]
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, NEXT, rows, [])
+            for row in rows:
+                self.assertFalse(pub.forget_pending(db, NEXT, row["event_id"]))
+            self.assertEqual(db.execute("SELECT count(*) FROM publication_candidates").fetchone()[0], 3)
+            self.assertEqual(pub.snapshot(db, DAY)["used"], ["published"])
+
+    def test_missing_release_time_numeric_versions_are_not_sorted_as_text(self):
+        old, current, later = [entry(k, "numbers") for k in ("a", "b", "c")]
+        for row, version in zip((old, current, later), ("v2.9", "v2.10", "v2.11")):
+            row["card"].update(event_at=None, version=version)
+        self.write([current])
+        result = self.write([old, later], day=NEXT, limit=1)
+        self.assertEqual(result["first_new_card_id"], "c-c")
+        self.assertEqual(self.read()["previous_times"], {})
+
+    def test_backfill_changed_proof_cannot_reuse_previous_write_up(self):
+        first = candidate("x") | dict(
+            verification="verified", version="v1", evidence=entry("x")["evidence"],
+            written={"event_ids": ["x"], "title": "旧结论", "evidence_ids": ["ev-x"]})
+        changed = deepcopy(first)
+        changed["evidence"][0]["excerpt"] = "原帖已经更正"
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, DAY, [first], [])
+            pub.remember(db, NEXT, [changed], [])
+            self.assertNotIn("written", pub.pool(db, NEXT)[0])
+            self.assertEqual(pub.pool(db, DAY), [first])
+            changed["written"]["title"] = "新结论"
+            pub.remember(db, NEXT, [changed], [])
+            self.assertEqual(pub.pool(db, NEXT), [changed])
+            pub.remember(db, NEXT, [changed | {"phase": "更正"}], [])
+            self.assertNotIn("written", pub.pool(db, NEXT)[0])

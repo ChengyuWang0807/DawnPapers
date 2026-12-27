@@ -4,13 +4,32 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 
 from . import feedback, library, offline_evidence, reading, store
 from .publication_cache import candidates_for, check_day, check_public, coverage_rows, cursors, dumps
 from .publication_cache import remember
 
 
-__all__ = ["snapshot", "pool", "remember", "publish", "promote", "draft_count", "has_draft"]
+__all__ = ["snapshot", "pool", "remember", "forget_pending", "publish", "promote",
+           "draft_count", "has_draft"]
+
+
+def _version(value):
+    return re.sub(r"^v(?=[0-9])", "", str(value or "").strip().casefold())
+
+
+def _numeric(version):
+    # 仅比较明确的数字版本，不对哈希、预发布标签和自定义分支名猜测顺序。
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
+        return tuple((len(n.lstrip("0")), n.lstrip("0")) for n in version.split("."))
+    return ()
+
+
+def _release(card, refs):
+    primary = refs[card["evidence_ids"][0]]
+    return (card.get("event_at") or card.get("published_at"),
+            _version(card.get("version") or primary.get("version")))
 
 
 def _metadata(db, day=None):
@@ -27,21 +46,31 @@ def _metadata(db, day=None):
 def _summary(issue, meta):
     # 仅保留排重、首批统计和版本检查需要的字段。每次只重建发生变化的当天。
     versions = {}
-    for ref in issue["evidence"]:
+    refs = {ref["evidence_id"]: ref for ref in issue["evidence"]}
+    for ref in refs.values():
         if ref.get("asset_id"):
             offline_evidence._version_conflicts(ref, ref["url"], None, versions)
     cards = []
     for card in reversed(issue["cards"]):
         key = card["card_id"]
         work, origin = meta.get(key, (card.get("work_id"), "initial"))
-        cards.append((key, work, origin if card["kind"] == "regular" else "brief", card["event_ids"]))
+        cards.append((key, work, origin if card["kind"] == "regular" else "brief",
+                      card["event_ids"], *_release(card, refs)))
     return dict(cards=cards, versions=versions)
 
 
-def _summaries(db, backfill=None):
+def _summaries(db, backfill=None, *, details=False):
     if feedback._has_table(db, "publication_index"):
         for day, body in db.execute("SELECT day,body FROM publication_index ORDER BY day DESC"):
-            yield day, json.loads(body)
+            summary = json.loads(body)
+            cards = summary["cards"]
+            if details and cards and len(cards[0]) == 4:
+                # 旧索引没有版本与时间。只读时临时补齐，下次正式登刊一并升级。
+                meta = {key: (work, origin) for key, work, origin, _ in cards}
+                summary = _summary(reading.read_issue(db, None, day), meta)
+                if backfill is not None:
+                    backfill.append((day, dumps(summary)))
+            yield day, summary
     else:
         # 旧库与样刊只读时不建表。第一次正式写入时复用本次扫描。
         meta = _metadata(db)
@@ -63,14 +92,15 @@ class _History:
         self.issues = {day: self.issue} if self.issue else {}
         self.initial = 0
         self.cards, self.used, self.previous = {}, {}, {}
+        self.previous_times, self.published_versions = {}, {}
         self.excerpts, self.versions = {}, {}
         self.backfill = [] if paths is not None else None
-        for date, summary in _summaries(db, self.backfill):
+        for date, summary in _summaries(db, self.backfill, details=True):
             if paths:
                 for asset, version in summary["versions"].items():
                     if asset in paths:
                         self.versions.setdefault(Path(paths[asset]), version)
-            for key, work, origin, events in summary["cards"]:
+            for key, work, origin, events, stamp, version in summary["cards"]:
                 self.cards[key] = date
                 if date == day and origin == "initial":
                     self.initial += 1
@@ -78,6 +108,32 @@ class _History:
                     self.used.setdefault(event, key)
                 if work:
                     self.previous.setdefault(work, key)
+                    self.record(work, stamp, version)
+
+    def record(self, work, stamp, version):
+        previous = self.previous_times.get(work)
+        if stamp and (not previous or datetime.fromisoformat(stamp) > datetime.fromisoformat(previous)):
+            self.previous_times[work] = stamp
+        if version and self.backfill is not None:
+            self.published_versions.setdefault(work, set()).add(version)
+
+    def stale_release(self, work, stamp, version, correction):
+        latest = self.previous_times.get(work)
+        if stamp and latest:
+            at, prior = datetime.fromisoformat(stamp), datetime.fromisoformat(latest)
+            if at < prior:
+                return True
+        if correction:
+            return False
+        seen = self.published_versions.get(work, ())
+        if version in seen:
+            return True
+        # 新日期可能是旧分支安全更新；仅在时间无法区分时用数字版本辅助判断。
+        if not stamp or not latest or at == prior:
+            number = _numeric(version)
+            if number and any(_numeric(old) > number for old in seen):
+                return True
+        return False
 
     def card(self, key):
         day = self.cards[key]
@@ -118,7 +174,8 @@ def _interests(db, history):
 def snapshot(db, day):
     history = _History(db, day)
     return dict(issue=history.issue, initial_saved=history.initial, used=list(history.used),
-                previous=history.previous, feedback=_interests(db, history),
+                previous=history.previous, previous_times=history.previous_times,
+                feedback=_interests(db, history),
                 cursors=cursors(db))
 
 
@@ -134,6 +191,24 @@ def pool(db, day, *, used=None):
     else:
         used = set(used)
     return [json.loads(body) for event, body in candidates if event not in used]
+
+
+def forget_pending(db, day, event_id):
+    """改号时只移除指定日期的待核行。实际删除返回 True，调用方负责事务。"""
+    check_day(day)
+    if not reading._valid_id(event_id) or not feedback._has_table(db, "publication_candidates"):
+        return False
+    row = db.execute("SELECT body FROM publication_candidates WHERE day=? AND event_id=?",
+                     (day, event_id)).fetchone()
+    if not row:
+        return False
+    item = json.loads(row[0])
+    if (item.get("verification") != "pending" or item.get("evidence") or item.get("assets")
+            or item.get("written") or any(event_id in card[3] for _, summary in _summaries(db)
+                                          for card in summary["cards"])):
+        return False
+    return db.execute("DELETE FROM publication_candidates WHERE day=? AND event_id=? AND body=?",
+                      (day, event_id, row[0])).rowcount == 1
 
 
 def _directions(db):
@@ -176,8 +251,9 @@ def _validate(entry, day):
                    for name in ("authors", "institutions", "tags") if name in card)):
         raise ValueError("卡片或作品字段无效。")
     check_public(entry)
-    if card.get("event_at") is not None and datetime.fromisoformat(card["event_at"]).tzinfo is None:
-        raise ValueError("事件时间缺少时区。")
+    for field in ("event_at", "published_at"):
+        if card.get(field) is not None and datetime.fromisoformat(card[field]).tzinfo is None:
+            raise ValueError("事件时间缺少时区。")
     if card["kind"] == "brief" and (card["direction"] != "AI 产品" or not card["event_at"]
                                     or not card["product"].strip() or not card["publisher"].strip()):
         raise ValueError("短讯缺少产品、发布者或事件时间。")
@@ -186,6 +262,10 @@ def _validate(entry, day):
                          assets, used, set())
     events, keys = card["event_ids"], card["evidence_ids"]
     by_id = {ref["evidence_id"]: ref for ref in refs}
+    primary_version = by_id[keys[0]].get("version")
+    if (card["kind"] == "regular" and card.get("version") and primary_version
+            and _version(card["version"]) != _version(primary_version)):
+        raise ValueError("卡片版本与主证据不一致。")
     if (used != assets.keys() or len(set(events)) != len(events) or len(set(keys)) != len(keys)
             or {by_id[k]["event_id"] for k in keys} != set(events)):
         raise ValueError("卡片引用重复，或事件与证据不匹配。")
@@ -254,7 +334,8 @@ def _save(db, issue, assets, log, backfill=()):
         recommended_at TEXT NOT NULL, replaced_card TEXT)""")
     db.execute("CREATE INDEX IF NOT EXISTS publication_log_day ON publication_log(day)")
     db.execute("CREATE TABLE IF NOT EXISTS publication_index(day TEXT PRIMARY KEY, body TEXT NOT NULL)")
-    db.executemany("INSERT INTO publication_index VALUES (?, ?)", backfill)
+    db.executemany("""INSERT INTO publication_index VALUES (?, ?)
+                      ON CONFLICT(day) DO UPDATE SET body=excluded.body""", backfill)
     db.executemany("INSERT INTO assets VALUES (?, ?) ON CONFLICT(asset_id) DO NOTHING",
                    assets.items())
     db.executemany("INSERT INTO publication_log VALUES (?, ?, ?, ?, ?, ?)", log)
@@ -290,6 +371,8 @@ class _Batch:
         if matches and (not brief or len(matches) > 1):
             return False
         prior = next(iter(matches), previous)
+        refs = {r["evidence_id"]: r for r in entry["evidence"]}
+        stamp, version = _release(card, refs)
         old = self.issue["cards"][self.positions[prior]] if prior in self.positions else None
         update = (brief and prior in self.positions and old["kind"] == "brief"
                   and old["product"] == card["product"] and card.get("phase")
@@ -313,12 +396,13 @@ class _Batch:
         else:
             if previous:
                 # 事件划分由上游完成。仅变版本号、热度或改写同一段证据不重发。
-                refs = {r["evidence_id"]: r for r in entry["evidence"]}
+                if card.get("phase") in ("更正", "已更正", "勘误", "撤回"):
+                    origin = "correction"
+                if history.stale_release(work, stamp, version, origin == "correction"):
+                    return False
                 if _excerpts(card, refs) <= history.previous_excerpts(work):
                     return False
                 card["follow_up_to"] = previous
-                if card.get("phase") in ("更正", "已更正", "勘误", "撤回"):
-                    origin = "correction"
             if origin != "correction" and self.result["saved"] >= limit:
                 return False
         if card.get("follow_up_to") and card["follow_up_to"] not in history.cards:
@@ -343,6 +427,7 @@ class _Batch:
                          datetime.now(timezone.utc).isoformat(), dumps(old) if update else None))
         history.cards[key] = self.issue["day"]
         history.previous[work] = key
+        history.record(work, stamp, version)
         history.excerpts[work] = _excerpts(card, self.refs)
         history.used.update(dict.fromkeys(card["event_ids"], key))
         return True

@@ -54,7 +54,8 @@ def measure(root, day, *, share=False):
         result = pub.publish(db, root, day, [entry("0-1"), entry("new-1")], [], append=True)
         saved = perf_counter()
         db.rollback()
-    assert len(state["used"]) == len(state["previous"]) == 3650 and state["initial_saved"] == 10
+    assert len(state["used"]) == len(state["previous"]) == len(state["previous_times"]) == 3650
+    assert state["initial_saved"] == 10
     assert len(state["feedback"]) == 12 and len(state["cursors"]) == 8
     assert len(choices) == 100 and result["first_new_card_id"] == "c-new-1"
     return tuple(1000 * t for t in (read - start, pooled - read, saved - pooled, saved - start))
