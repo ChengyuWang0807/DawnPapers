@@ -3,6 +3,7 @@
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,12 +11,30 @@ from . import feedback, library, reading, store
 from .service import SetupError
 
 
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("旧反馈包含重复编号或字段。")
+    return obj
+
+
 def inspect_file(path):
     source = Path(path).absolute()
-    if source.suffix.lower() != ".json" or store._check_file(source).st_size > 10_000_000:
-        raise SetupError("invalid_input", "请选择试刊版的 user-state.json。")
-    value = json.loads(source.read_text(encoding="utf-8-sig"))
-    if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("items"), dict):
+    try:
+        info = store._check_file(source)
+        if source.suffix.lower() != ".json" or info.st_size > 10_000_000:
+            raise ValueError
+        with source.open("rb") as stream:
+            if not os.path.samestat(info, os.fstat(stream.fileno())):
+                raise ValueError
+            data = stream.read(10_000_001)
+        if len(data) > 10_000_000:
+            raise ValueError
+        value = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique)
+    except (ValueError, OSError, RecursionError) as exc:
+        raise SetupError("invalid_input", "请选择有效的试刊版 user-state.json。") from exc
+    if (not isinstance(value, dict) or type(value.get("version")) is not int
+            or value["version"] != 1 or not isinstance(value.get("items"), dict)):
         raise SetupError("invalid_input", "无法识别试刊反馈。")
     return value["items"]
 

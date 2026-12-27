@@ -15,9 +15,7 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $project "dawn_papers\cli.py") -PathType Leaf)) {
     throw "没有找到朝闻道运行目录。请在解压后的程序中重新连接对话入口。"
 }
-Push-Location -LiteralPath $project
-try {
-    & $python -E -B -X utf8 -m dawn_papers.cli @args
-    $code = $LASTEXITCODE
-} finally { Pop-Location }
-exit $code
+# 相对配置和导入路径以调用位置为准。隔离模式排除当前目录，只从指定程序目录加载。
+$entry = 'import sys; sys.path.insert(0, sys.argv.pop(1)); from dawn_papers.cli import main; sys.exit(main())'
+& $python -E -I -B -X utf8 -c $entry $project @args
+exit $LASTEXITCODE
