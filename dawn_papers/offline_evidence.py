@@ -65,11 +65,22 @@ def export_url(value):
         return value if "." in host and not host.split(".")[-1].isdigit() else None
 
 
-def export_text(value):
+def export_text(value, *, work_title=False):
     def replace(match):
         return export_url(match[0]) or "〔地址已省略〕"
     value = re.sub(r"""(?i)https?://[^\s，。；、）)<>"']+""", replace, value)
-    return _SENSITIVE.sub("〔已省略〕", public_text(value))
+    def mask(match):
+        # 英文题名常把 Token 作为主标题末词，冒号后紧接副标题。
+        # 只对公开题名中的自然语言断句例外。正文、地址与凭据字段仍严格过滤。
+        if (work_title and re.fullmatch(r"Token: [A-Z][a-z]{2,20}", match[0])
+                and re.search(r"\w\s$", match.string[:match.start()])
+                and not re.search(r"(?i)\b(?:access|api|refresh|bearer|auth|session|secret)\s$",
+                                  match.string[:match.start()])
+                and re.match(r" [A-Za-z]{2,}\b", match.string[match.end():])):
+            return match[0]
+        return "〔已省略〕"
+
+    return _SENSITIVE.sub(mask, public_text(value))
 
 
 def channels(card):

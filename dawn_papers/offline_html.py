@@ -123,9 +123,10 @@ def _card(card, number, day, evidence_by_id, summary_paths, previous):
     via = channels(card)
     if via:
         credits.append("发现渠道　" + via)
-    byline = "".join(f'<p class="credit">{escape(export_text(line))}</p>' for line in credits)
+    byline = "".join(f'<p class="credit">{escape(export_text(line, work_title=line == original))}</p>'
+                     for line in credits)
     cls = "work long" if len(name) > 44 else "work"
-    work = f'<div class="{cls}">{escape(export_text(name))}</div>' if name and name != card["title"] else ""
+    work = f'<div class="{cls}">{escape(export_text(name, work_title=True))}</div>' if name and name != card["title"] else ""
     pdf = _link(_local(primary.get("pdf"), ".pdf"), "本地 PDF")
     source = _link(export_url(primary.get("url")), "原文 ↗")
     note = _link(_local(summary_paths.get(key), ".md"), "Markdown 总结")

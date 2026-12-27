@@ -39,6 +39,23 @@ class PublishedOfflineTests(unittest.TestCase):
     def report(self, day):
         return (self.root / f"reports/{day}.html").read_text("utf-8")
 
+    def test_technical_title_is_intact_without_exposing_token_fields(self):
+        day = "2026-12-20"
+        item = test_publication.entry("one")
+        title = "The Small Token: Attending Directly to a Shared Cache"
+        item["card"].update(original_title=title, display_name="Small Token",
+                            summary="测试 Token: Example Text 已省略。", detail="access_token=PRIVATE")
+        other = test_publication.entry("two")
+        other["card"].update(original_title="Access Token: Hidden Field")
+        self.publish(day, [item, other])
+        self.export(day)
+        for text in (self.report(day), self.note("one")):
+            self.assertIn(title, text)
+            self.assertNotIn("PRIVATE", text)
+            self.assertNotIn("Example", text)
+        for text in (self.report(day), self.note("two")):
+            self.assertNotIn("Hidden", text)
+
     def test_generate_append_same_day_and_multiple_reports_after_move(self):
         day = "2026-12-20"
         first = test_publication.entry("one", "project")

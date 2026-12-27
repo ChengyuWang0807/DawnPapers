@@ -13,13 +13,13 @@ from .offline_evidence import (
 _BEIJING = timezone(timedelta(hours=8))
 
 
-def _text(value, *, multiline=False):
+def _text(value, *, multiline=False, work_title=False):
     """正文只保留文字和段落。链接、图片与标题由模板生成。"""
     if not isinstance(value, str):
         return ""
     lines = [line.strip() for line in value.splitlines()]
     text = ("\n" if multiline else " ").join(lines).strip()
-    return _escape(export_text(text))
+    return _escape(export_text(text, work_title=work_title))
 
 
 def _escape(text):
@@ -67,8 +67,8 @@ def render_note(day, card, evidence_by_id, note_path, *, report=False, previous=
             refs[key] = item
     targets = {key: claim_target(item, note_path) for key, item in refs.items()}
     title = " ".join(annotated(card, "title", targets, _escape, _link).splitlines())
-    original = _text(card.get("original_title"))
-    name = _text(card.get("display_name")) or _text(card.get("product"))
+    original = _text(card.get("original_title"), work_title=True)
+    name = _text(card.get("display_name"), work_title=True) or _text(card.get("product"))
     blocks = ["# " + (title or original or name)]
     if title and original and original != _text(card.get("title")):
         blocks.append(original)
