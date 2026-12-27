@@ -37,7 +37,7 @@ async function request(path, method = "GET", data) {
   // 原生选择器由用户关闭，不能套用普通请求的短超时。
   if (path !== "/setup/pick") options.signal = AbortSignal.timeout(15000);
   const response = await fetch(path, options);
-  if (response.status === 204 && path === "/setup/pick") return null;
+  if (response.status === 204 && ["/setup/pick", "/setup/open"].includes(path)) return null;
   const result = await response.json();
   if (!response.ok) {
     throw Object.assign(new Error(result.message || "本机服务返回错误。"), {
@@ -55,7 +55,7 @@ async function request(path, method = "GET", data) {
 
 const ready = () => state?.state === "ready";
 const existing = () => pick?.result === "existing";
-const values = () => ready() ? state.settings : state.defaults;
+const values = () => pick?.settings ?? (ready() ? state.settings : state.defaults);
 
 function fill(settings) {
   for (const box of boxes) box.checked = settings.directions.includes(box.value);
@@ -101,27 +101,28 @@ function update() {
   byId("count").textContent = "已选 " + count + " / " + boxes.length;
   byId("toggle").textContent = count === boxes.length ? "全部关闭" : "全部开启";
   byId("paused").hidden = count !== 0;
-  byId("paused").textContent = existing() || (ready() && !("directions" in changed))
+  byId("paused").textContent = !pick && ready() && !("directions" in changed)
     ? "日常推荐已暂停，仍可查看历史日报和资料库。"
     : "全部关闭后将暂停日常推荐，仍可查看历史日报和资料库。";
-  byId("save").disabled = busy || !!draft || (ready() ? !Object.keys(changed).length : !pick?.pick_id);
+  byId("pick").disabled = !!draft;
+  byId("save").disabled = busy || !!draft || (!pick && (!ready() || !Object.keys(changed).length));
 }
 
 function showLocation() {
-  byId("path").textContent = ready() ? state.display_path : pick?.display_path ?? "";
-  byId("pick").hidden = ready();
-  byId("pick").textContent = pick ? "重新选择" : "选择文件夹";
-  byId("hint").className = pick?.result === "blocked" ? "error" : "";
-  byId("hint").textContent = ready() ? "当前资料库" : {
-    empty: "空文件夹，确认后将在这里新建资料库。",
-    existing: "已找到资料库。下方为原设置的只读预览，关联后可修改。",
-    blocked: pick?.message,
-  }[pick?.result] ?? "空文件夹可新建资料库，已有资料库可直接关联。";
-  byId("personal").hidden = !ready() && !existing();
-  byId("options").disabled = existing();
-  byId("toggle").hidden = existing();
+  byId("path").textContent = pick?.display_path ?? state.display_path ?? "";
+  byId("pick").textContent = pick ? "重新选择" : ready() ? "更换资料库" : "选择文件夹";
+  byId("open-folder").hidden = !ready();
+  byId("open-folder").disabled = !!pick;
+  byId("back-to-paper").hidden = !ready() || !!pick;
+  byId("hint").className = pick ? "pending" : "";
+  byId("hint").textContent = pick
+    ? (ready() ? "尚未切换。" : "尚未关联。") +
+      (existing() ? "可直接修改目标库的设置。" : "保存时将在空文件夹中新建资料库。")
+    : ready() ? "当前资料库" : "空文件夹可新建资料库，已有资料库可直接关联。";
+  byId("personal").hidden = !ready() && !pick;
   showDraft();
-  byId("save").textContent = ready() ? "保存修改" : existing() ? "关联并使用" : "保存并使用";
+  byId("save").textContent = !ready() ? "保存并使用" : pick ? "保存并切换" : "保存修改";
+  byId("cancel").textContent = ready() && pick ? "取消切换" : "取消";
   update();
 }
 
@@ -130,7 +131,8 @@ function showDraft() {
   byId("review").hidden = !draft;
   byId("draft").replaceChildren();
   if (!draft) return;
-  byId("restore").hidden = byId("setup").hidden || existing() || draft.epoch !== state.library_epoch;
+  byId("restore").hidden = byId("setup").hidden || draft.epoch !== state.library_epoch ||
+    draft.pickId !== pick?.pick_id;
   for (const [key, value] of Object.entries(draft.changes)) {
     const term = document.createElement("dt");
     const detail = document.createElement("dd");
@@ -185,7 +187,7 @@ async function reload(message, kind, startup = false) {
     const result = await request("/bootstrap");
     if (startup && result.state === "ready" && new URLSearchParams(location.search).get("settings") !== "1") {
       byId("settings-page").hidden = true;
-      await openReader(result.issue_days ?? [], topics, request);
+      await openReader(result.issue_days ?? [], topics, request, result.library_epoch);
     } else {
       render(result, message, kind);
     }
@@ -214,12 +216,21 @@ async function run(progress, action) {
   }
 }
 
+// 预览仅替换表单，不改变当前库。取消或重选时先恢复选择前的输入。
+function cancelPreview() {
+  const { form, advanced, baseline } = pick.before;
+  // 超时回读可能已取得另一页的新版本。旧输入必须和旧修订号一起恢复。
+  state = baseline;
+  pick = pending = draft = null;
+  fill(form);
+  byId("advanced").open = advanced;
+  showLocation();
+}
+
 async function recover(error, fields) {
-  if (error.code === "pick_invalid") {
-    if (existing()) fill(values());
-    pick = pending = null;
-    showLocation();
-    notice(error.message, "error");
+  if (pick && ["pick_invalid", "field_conflict"].includes(error.code)) {
+    cancelPreview();
+    notice(error.message + " 请重新选择目标资料库。", "error");
     return;
   }
   if (error.status === 422) {
@@ -228,8 +239,10 @@ async function recover(error, fields) {
     return;
   }
 
-  if (Object.keys(fields).length) draft = { epoch: state.library_epoch, changes: fields };
-  if (error.status === 403 || error.status === 503) {
+  if (Object.keys(fields).length) {
+    draft = { epoch: state.library_epoch, pickId: pick?.pick_id, changes: fields };
+  }
+  if (error.status === 403 || (error.status === 503 && !pick)) {
     const forbidden = error.status === 403;
     failClosed(forbidden ? "会话已失效，请重新打开本机页面。" :
       error.message + " 恢复连接后请重新读取。", forbidden);
@@ -239,55 +252,78 @@ async function recover(error, fields) {
   const previous = pick;
   if (error.status === 409) pending = null;
   await reload((error.status ? error.message : "未收到操作结果。") + " 已重新读取，请核对当前状态。", "error");
-  // 同一会话、同一库才保留重试机会。回读本身不能证明写入成功。
+  // 同一会话、同一原库才保留手动重试机会。回读本身不能证明写入成功。
   if (!pending) return;
-  if (pending.body.library_epoch !== state.library_epoch || ready() !== (pending.path === "/settings")) {
+  if (pending.body.library_epoch !== state.library_epoch) {
     pending = null;
   } else if (previous) {
     pick = previous;
-    if (existing()) fill(pick.settings);
+    fill(pick.settings);
     showLocation();
+    notice((error.message || "未收到操作结果。") + " 尚未切换，请核对目标设置后重试或重新选择。", "error");
   }
 }
 
 async function choose() {
+  if (!pick && ready() && Object.keys(changes()).length &&
+      !window.confirm("当前库有未保存的修改。继续将暂存输入，取消切换可恢复，切换成功后丢弃。要先保存请点取消。")) return;
   pending = null;
-  if (existing()) fill(values());
-  pick = null;
+  if (pick) cancelPreview();
   showLocation();
-  const fields = changes();
+  const form = { ...read(), initial_limit: byId("initial_limit").value, append_count: byId("append_count").value };
+  const before = { form, advanced: byId("advanced").open, baseline: state };
   try {
+    byId("hint").textContent = "正在等待选择，请先完成或取消已打开的选择窗口。";
     const result = await request("/setup/pick", "POST", { library_epoch: state.library_epoch });
-    if (!result) {
-      notice("已取消选择，请重新选择文件夹后再保存。");
+    showLocation();
+    if (!result) return notice("已取消选择。");
+    if (result.result === "current") return notice("已在使用这个资料库。");
+    if (result.result === "blocked") {
+      byId("hint").className = "error";
+      byId("hint").textContent = result.message;
       return;
     }
-    if (result.result === "blocked") {
-      pick = { result: "blocked", message: result.message, display_path: result.display_path };
-    } else if (["empty", "existing"].includes(result.result) && result.pick_id) {
-      if (result.result === "existing") fill(result.settings);
-      pick = result;
-    } else {
+    const settings = result.settings ?? (result.result === "empty" ? state.defaults : null);
+    if (!["empty", "existing"].includes(result.result) || !result.pick_id || !settings) {
       throw new Error("无效的目录预览。");
     }
+    fill(settings);
+    pick = { ...result, settings, before };
+    byId("advanced").open = false;
     showLocation();
   } catch (error) {
-    await recover(error, fields);
+    fill(before.form);
+    showLocation();
+    if (error.code === "picker_busy") return notice("已有选择窗口，请先完成或取消选择。", "error");
+    if (!error.status) return notice("未能选择资料库，请重试。", "error");
+    await recover(error, changes());
+  }
+}
+
+async function openFolder() {
+  if (!ready() || pick) return;
+  try {
+    await request("/setup/open", "POST", { library_epoch: state.library_epoch });
+    notice("已打开当前资料库文件夹。");
+  } catch (error) {
+    if ([403, 409].includes(error.status)) await recover(error, changes());
+    else notice(error.status ? error.message : "未能打开文件夹，请重试。", "error");
   }
 }
 
 async function save() {
-  const fields = existing() ? {} : changes();
+  const fields = changes();
   const body = { library_epoch: state.library_epoch };
-  const path = ready() ? "/settings" : "/setup/confirm";
-  if (ready()) {
+  const path = pick ? "/setup/confirm" : "/settings";
+  if (pick) {
+    body.pick_id = pick.pick_id;
+    if (!existing()) body.settings = read();
+    else if (Object.keys(fields).length) body.changes = fields;
+  } else {
     body.changes = fields;
     body.field_revisions = Object.fromEntries(
       Object.keys(fields).map(key => [key, state.field_revisions[key]])
     );
-  } else {
-    body.pick_id = pick.pick_id;
-    if (!existing()) body.settings = read();
   }
   const signature = JSON.stringify([path, body]);
   if (signature !== pending?.signature) {
@@ -295,9 +331,9 @@ async function save() {
     pending = { signature, path, body };
   }
   try {
-    const result = await request(path, ready() ? "PATCH" : "POST", pending.body);
+    const result = await request(path, pick ? "POST" : "PATCH", pending.body);
     if (result?.state !== "ready") throw new Error("未确认保存结果。");
-    const message = existing() ? "已关联资料库，原设置已保留。" : "设置已保存。";
+    const message = pick && ready() ? "已保存并切换资料库。" : "设置已保存。";
     render(result, message, "success");
     pending = draft = null;
     showDraft();
@@ -330,10 +366,16 @@ byId("restore").onclick = () => {
   edited();
 };
 byId("cancel").onclick = () => {
+  if (pick) {
+    cancelPreview();
+    notice(ready() ? "已取消切换，保留原输入。" : "已取消设置，未写入资料库。");
+    return;
+  }
   draft = pending = null;
   render(state, ready() ? "已取消修改。" : "已取消设置，未写入资料库。");
 };
 byId("pick").onclick = () => run("请在系统窗口中选择文件夹…", choose);
+byId("open-folder").onclick = () => run("正在打开文件夹…", openFolder);
 byId("setup").onsubmit = event => {
   event.preventDefault();
   update();
