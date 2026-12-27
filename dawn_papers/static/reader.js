@@ -315,8 +315,12 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       tasks?.disable();
       generation++;
       library?.hide();
-      get("daily-view").inert = root.inert = get("calendar").inert = true;
-      enter.disabled = get("back-issue").disabled = true;
+      get("daily-view").hidden = root.hidden = get("calendar").hidden = get("back-issue").hidden = true;
+      enter.disabled = true;
+      issue = evidence = null;
+      stories.replaceChildren();
+      root.replaceChildren();
+      document.title = "朝闻道日报";
       for (const box of paper.querySelectorAll("dialog[open]")) box.close();
     }
     const message = stale ? "资料库已切换，请重新打开当前库。" :
@@ -575,14 +579,11 @@ export async function openReader(days, topics, request, epoch, settings, prepare
         empty();
         return;
       }
+      if (error.code === "stale_library") return report(error);
       get("edition").textContent = "读取失败";
-      const switched = error.code === "stale_library";
-      if (switched) report(error);
       const lost = error.status === 503;
-      const reason = switched ? "资料库已切换，请重新打开当前库。" :
-        lost ? "资料库不可用，请恢复原目录后重新读取。" : "无法读取本期日报";
-      message(reason, button(switched ? "打开当前库" : "重新读取", "primary",
-        () => switched || lost ? location.reload() : turn(index)));
+      const reason = lost ? "资料库不可用，请恢复原目录后重新读取。" : "无法读取本期日报";
+      message(reason, button("重新读取", "primary", () => lost ? location.reload() : turn(index)));
     } finally {
       if (key === generation || expired) {
         enter.disabled = get("back-library").disabled = expired;

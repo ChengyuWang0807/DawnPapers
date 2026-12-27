@@ -479,7 +479,8 @@ class FrontendTests(unittest.TestCase):
           assert($("paper-status").innerText.includes("资料库不可用") && !$("stories").childElementCount,
                  "失联后不显示错误期次");
           await click("newer", sample.errors.stale_library);
-          assert($("paper-status").innerText.includes("打开当前库") && !$("stories").childElementCount,
+          assert($("reader-notice").innerText.includes("打开当前库") && $("daily-view").hidden &&
+                 !$("stories").childElementCount && !$("reader-notice").querySelector("button").disabled,
                  "旧页面遇到切库后不再重试旧代号");
         """, query="", startup="""
           const previous = structuredClone(sample.issue);
