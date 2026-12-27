@@ -277,6 +277,34 @@ class TaskTests(unittest.TestCase):
                  $("task-retry").hidden && $("append").disabled,"等待时可直接追加并跟踪新任务");
         """, WAITING)
 
+    def test_previous_success_stays_in_footer_and_library_is_clear(self):
+        self.run_reader("""
+          const panel = $("task"), recent = $("task-recent");
+          assert(panel.hidden && !recent.hidden && !$("directory").hidden, "旧任务只留页尾入口和来源目录");
+          await nextCheck();
+          assert(panel.hidden && !recent.hidden, "定期回读不弹出旧任务");
+          recent.click();
+          assert(!panel.hidden && !$("task-body").hidden && $("task-info").textContent.includes("样本源") &&
+                 taskCalls.length===2, "按需查看上次详情不提交操作");
+          $("task-close").click();
+          assert(panel.hidden && !recent.hidden, "关闭后仍可回看");
+          taskReplies.push({...job,job_id:"current"});
+          $("append").click(); await settle();
+          assert(!panel.hidden && !$("task-body").hidden && recent.hidden, "新任务正常展开");
+          $("task-toggle").click();
+          await click("open-library",{page:1,page_size:10,total:0,sources:[],items:[],attachment_bytes:0,pdf_count:0});
+          assert(!$("library").hidden && !panel.getClientRects().length, "资料库不显示浮窗");
+          await click("back-issue",sample.issue);
+          assert(panel.getClientRects().length && $("task-body").hidden && $("append").disabled,
+                 "返回日报保留运行和收起状态");
+        """, """
+          let nextCheck;
+          const timer=window.setTimeout;
+          window.setTimeout=(fn,delay,...args)=>delay>=2000 ? (nextCheck=fn,0) : timer(fn,delay,...args);
+          const previous={...state,job:{...done,action:"generate",first_new_card_id:"k-p"}};
+          taskReplies.push(previous,previous);
+        """, width=375)
+
     def test_restore_collapse_cancel_retry(self):
         self.run_reader("""
           assert(!$("task").hidden && $("append").disabled && !$("task-meter").hidden &&
