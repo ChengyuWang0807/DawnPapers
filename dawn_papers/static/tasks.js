@@ -19,6 +19,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   const $ = id => document.getElementById(id);
   const scope = "?epoch=" + encodeURIComponent(epoch);
   const panel = $("task"), toggle = $("task-toggle"), meter = $("task-meter");
+  const recent = $("task-recent");
   const update = $("check-update"), create = $("generate"), append = $("append");
   const form = $("append-form"), options = $("append-options");
   const count = $("once-count"), topic = $("once-topic");
@@ -34,7 +35,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   const paused = () => settings.directions?.length === 0;
   const hasDraft = () => state && prepared() === state.today;
   let state, job, timer, busy = false, expired = false, pending, sequence = 0;
-  let blocked = false, hiddenByUser = false, compact = false, needsClear = false;
+  let blocked = false, dismissed = false, compact = false, needsClear = false;
 
   function checkTopic() {
     const text = topic.value.trim();
@@ -73,7 +74,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     count.disabled = topic.disabled = append.disabled;
     $("task-refresh").hidden = expired || !blocked;
     $("task-refresh").disabled = busy;
-    panel.hidden = expired || hiddenByUser || !(job || busy || blocked);
+    recent.hidden = expired || blocked || !dismissed || !job;
+    panel.hidden = expired || dismissed || !(job || busy || blocked);
     toggle.setAttribute("aria-expanded", String(!compact));
     $("task-body").hidden = compact;
     if (panel.hidden) return;
@@ -153,7 +155,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       return;
     }
     blocked = true;
-    compact = hiddenByUser = false;
+    compact = dismissed = false;
     $("task-error").textContent = error.status ? error.message :
       "未收到结果。请确认本机服务仍在运行，重新读取任务状态。";
   }
@@ -161,10 +163,11 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   function accept(result) {
     if (result?.status === "retry_wait" && !eligibleDay(result)) result = null;
     if (result?.job_id !== job?.job_id) {
-      expanded = needsClear = hiddenByUser = false;
+      expanded = needsClear = dismissed = false;
       compact = !busy && !["running","retry_wait","failed"].includes(result?.status);
     }
     job = result;
+    if (dismissed && active()) dismissed = compact = false;
     blocked = false;
     $("task-error").textContent = "";
   }
@@ -189,6 +192,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     const previous = state;
     state = result;
     accept(result.job);
+    if (!previous && job?.status === "done") dismissed = true;
     if (conflict || (previous && (previous.today !== state.today || previous.revision !== state.revision ||
         previous.prepared !== state.prepared))) {
       await sync(state.today, !conflict);
@@ -237,7 +241,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     clearTimeout(timer);
     busy = true;
     if (start && !waiting()) job = null;
-    hiddenByUser = compact = needsClear = false;
+    dismissed = compact = needsClear = false;
     $("task-error").textContent = "";
     redraw();
     try {
@@ -278,7 +282,12 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   }
 
   toggle.onclick = () => { compact = !compact; redraw(); };
-  $("task-close").onclick = () => { hiddenByUser = true; redraw(); };
+  recent.onclick = () => {
+    dismissed = compact = false;
+    redraw();
+    toggle.focus({preventScroll:true});
+  };
+  $("task-close").onclick = () => { dismissed = true; redraw(); };
   $("task-read").onclick = $("task-refresh").onclick = () => read(false, true);
   $("task-stop").onclick = () => submit("cancel");
   $("task-retry").onclick = () => submit("retry");

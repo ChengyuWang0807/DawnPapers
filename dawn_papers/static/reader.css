@@ -312,6 +312,13 @@ html:has(dialog[open]) { overflow: hidden; }
 #paper #check-update { border-bottom: 1px solid; border-radius: 0; }
 #paper-end { justify-content: center; padding: 1.6em 0 4em; }
 #paper-end .primary { font-weight: bold; padding: .55em 2em; }
+#paper #task-recent {
+  color: var(--muted);
+  font-size: max(14px, .86em);
+  min-height: 36px;
+  text-decoration: underline;
+  text-underline-offset: .25em;
+}
 #append-form { text-align: center; }
 #paper #topic-required { margin: 0 0 .6em; font: 15px/1.6 system-ui; color: var(--muted); }
 #append-options { margin-bottom: .8em; }
