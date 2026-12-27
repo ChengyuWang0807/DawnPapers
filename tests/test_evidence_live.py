@@ -11,14 +11,15 @@ from PIL import Image
 from dawn_papers import evidence
 
 
-def sample_pdf(version="v2", title="Synthetic Study"):
-    """用标准 PDF 文本指令造两页，不借用任何论文文件。"""
-    pages = [
+def sample_pdf(version="v2", title="Synthetic Study", pages=None):
+    """用标准 PDF 文本指令造样本，不借用任何论文文件。"""
+    pages = pages or [
         [title, "Abstract", "We evaluate a limited artificial benchmark. " * 4, "arXiv:2401.12345" + version],
         ["Table 1. Main results", "Dataset accuracy baseline 2.5% versus 7.1%. " * 6],
     ]
+    kids = " ".join(f"{4 + 2*i} 0 R" for i in range(len(pages)))
     objects = ["<< /Type /Catalog /Pages 2 0 R >>",
-               "<< /Type /Pages /Count 2 /Kids [4 0 R 6 0 R] >>",
+               f"<< /Type /Pages /Count {len(pages)} /Kids [{kids}] >>",
                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
     for lines in pages:
         commands = "BT /F1 10 Tf 20 750 Td 16 TL\n"
@@ -61,6 +62,41 @@ class VerifyTests(unittest.TestCase):
 
     def verify(self, row, cancelled=lambda: False):
         return evidence.verify(row, self.folder, cancelled=cancelled)
+
+    def check_selected_page(self, tables, expected, label):
+        self.paper["version"] = "v2"
+        first = ["Synthetic Study", "Abstract", "We evaluate the complete system on two public benchmarks.",
+                 "Our system improves success rates on DemoBench and SYNTH.",
+                 "Accuracy reaches 76.5% with the same evaluation budget.", "arXiv:2401.12345v2"]
+        self.get.return_value = sample_pdf(pages=[first, *tables])
+        refs, assets = self.verify(self.paper)
+        self.assertEqual([r["page"] for r in refs], [1, expected])
+        self.assertIn(label, refs[1]["excerpt"])
+        self.assertEqual(len(assets), 3)
+
+    def test_main_benchmarks_beat_dense_training_ablation_and_appendix_tables(self):
+        dense = "Dataset training baseline accuracy 90.1% 92.3% 95.8% " * 14
+        self.check_selected_page([
+            ["Table 1. Training set composition: DemoBench and SYNTH.", dense],
+            ["Table 2. Ablation study on DemoBench and SYNTH.", dense],
+            ["Main results", "Table 3. Success rates on DemoBench and SYNTH.",
+             "Our method achieves 76.5% accuracy. See Appendix A for details.",
+             "Both methods use the same budget and the same test split. " * 3],
+            ["Appendix A. Extra results", "Table 4. DemoBench and SYNTH.", dense],
+        ], 4, "Table 3")
+
+    def test_component_removal_is_not_the_primary_comparison(self):
+        self.check_selected_page([
+            ["Table 1. Comparison on DemoBench.", "Accuracy 71.2% for each system. " * 7],
+            ["Table 2. Progressive removal of individual components.",
+             "DemoBench and SYNTH accuracy 76.5% 72.1% 75.3% 77.5%. " * 7],
+        ], 2, "Comparison")
+
+    def test_page_with_matching_metric_and_benchmark_wins(self):
+        self.check_selected_page([
+            ["Table 1. Latency on AnotherSet.", "Inference benchmark, 18.5 ms and 30.2 ms. " * 10],
+            ["Table 2. Accuracy on DemoBench.", "The success rates are 76.5% and 71.2%. " * 6],
+        ], 3, "76.5%")
 
     def test_verified_revision_physical_pages_and_render(self):
         self.get.side_effect = [

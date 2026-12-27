@@ -82,6 +82,49 @@ def _preview(doc, index):
                 return buf.getvalue()
 
 
+def _signals(text):
+    # 摘要和表格里的基准常用缩写、驼峰命名或带连字符的名称。
+    text = re.sub("[‐‑–]", "-", text)
+    names = set(re.findall(r"\b(?:[A-Z][A-Z0-9]{2,}|[A-Z]\w*[a-z][A-Z]\w*)(?:-[\w]+)*\b", text))
+    metrics = set(re.findall(r"\b(?:accuracy|precision|recall|success|throughput|latency|speedup|"
+                             r"reward|pass@\d+|bleu|perplexity|f1|psnr|ssim|fps)\b", text.casefold()))
+    numbers = set(re.findall(r"(?<![\w.])\d+(?:\.\d+[%×]?|[%×])(?!\w)", text))
+    return names, metrics, numbers
+
+
+def _result_excerpt(text, signals):
+    names, metrics, numbers = signals
+    best = (0, "")
+    hits = re.finditer(r"\b(?:table\s+\d+|main results|experimental setup|"
+                       r"(?:evaluation|experimental) results)\b", text, re.I)
+    for n, hit in enumerate(hits):
+        if n == 8:
+            break
+        start = max(0, hit.start() - 100)
+        snippet = text[start:start + 1450]
+        labels, measures, values = _signals(snippet)
+        if not values and not re.search(r"\b\d{2,3}\b", snippet):
+            continue
+        # 数字只给有限的基础分；命中摘要的基准、指标和具体结果更重要。
+        score = (min(4, len(values)) + 2 * min(5, len(names & labels))
+                 + 2 * min(3, len(metrics & measures)) + 3 * min(2, len(numbers & values)))
+        # 表题比正文中 “(Table 3)” 之类的跨页引用更可能包含实际数据。
+        if re.match(r"Table\s+\d+(?:[.:]\s|\s+[A-Z])", text[hit.start():hit.start() + 32]):
+            score += 2
+        if re.search(r"\b(?:main results|end[- ]to[- ]end results|comparison|test set|benchmark results)\b",
+                     snippet[:400], re.I):
+            score += 3
+        if re.search(r"\b(?:ablations?|(?:step-by-step|progressive|component) removal|"
+                     r"training (?:data|set)|data(?:set)? (?:composition|statistics))\b",
+                     text[:180] + " " + snippet[:300], re.I):
+            score -= 8
+        if re.match(r"(?:\d+\s+)?(?:appendix|appendices|supplementary material)\b", text, re.I):
+            score -= 8
+        if score > best[0]:
+            best = score, snippet
+    return best
+
+
 def _pages(data, identifier, title, cancelled):
     import pypdfium2 as pdfium
 
@@ -104,6 +147,7 @@ def _pages(data, identifier, title, cancelled):
         abstract = re.split(r"\babstract\b\s*[:.—-]?", first, maxsplit=1, flags=re.I)[-1].strip()
         chosen = [(0, (abstract if len(abstract) >= 120 else first)[:1400])]
         # 首页交代任务与结论。另找含条件及具体数字的实验或结果页，避开参考文献。
+        signals = _signals(chosen[0][1])
         best = (0, 0, "")
         for index in range(1, min(len(doc), 24)):
             net.check(cancelled)
@@ -112,14 +156,7 @@ def _pages(data, identifier, title, cancelled):
                 break
             if len(text) < 200:
                 continue
-            hit = re.search(r"\b(?:table\s+\d+|main results|experimental setup|evaluation results)\b",
-                            text, re.I)
-            if not hit:
-                continue
-            start = max(0, hit.start() - 100)
-            snippet = text[start:start + 1450]
-            score = len(re.findall(r"\b\d+(?:\.\d+%?|%)", snippet)) + 2 * len(
-                re.findall(r"\b(?:dataset|benchmark|accuracy|baseline|training|inference)\b", snippet, re.I))
+            score, snippet = _result_excerpt(text, signals)
             if score > best[0]:
                 best = (score, index, snippet)
         if best[0] >= 3:
