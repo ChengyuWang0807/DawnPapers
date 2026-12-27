@@ -33,8 +33,11 @@ SELECT = _obj(outcome=dict(type="string", enum=["selected", "no_match"]), reason
 
 _PRIVATE = re.compile(
     r"(?i)https?://\S+|www\.\S+|(?:file:/+|[a-z]:[\\/]|\\\\|/(?:home|users|tmp|root|mnt)/)\S*"
-    r"|[\w.+-]+@[\w.-]+\.\w+|(?:bearer\s+|(?:password|api[_ -]?key|token|cookie|密钥|密码)\s*[:=]\s*)\S+"
-    r"|(?:sk-|ghp_|github_pat_)[\w-]{8,}|[\x00-\x08\x0b\x0c\x0e-\x1f\u202a-\u202e\u2066-\u2069]"
+    r"|[\w.+-]+@[\w.-]+\.\w+|(?:authorization|cookie)\s*[:=：][^\r\n，。；]+"
+    r"|(?:bearer\s+|(?:password|api[_ -]?key|(?:access|refresh|api)[_ -]?token|密钥|密码)"
+    r"(?:\s*[:=：]\s*|\s+)|token\s*[:=：]\s*)[^\s，。；]+"
+    r"|(?<![a-z0-9])(?:(?:sk-|gh[pousr]_|github_pat_)[\w-]{8,}|hf_[a-z0-9]{10,})"
+    r"|(?<!\d)1[3-9]\d{9}(?!\d)|[\x00-\x08\x0b\x0c\x0e-\x1f\u202a-\u202e\u2066-\u2069]"
 )
 
 
@@ -59,16 +62,27 @@ def unique(items, limit):
 
 
 def query(value, preference):
-    term = text(value, 80)
+    term = text(unicodedata.normalize("NFKC", text(value, 80)), 80)
     require(re.fullmatch(r"[\w\u4e00-\u9fff][\w +#.-]*", term) and ".." not in term)
     require(not re.search(r"(?i)\w+\.[a-z]{2,}\b|(?:^|\s)--|^(?:cmd|bash|sh|pwsh|powershell|"
                           r"curl|wget|python|git|rm|pip|npm|sudo|cat|echo|invoke-\w+)\b", term))
-    require(not re.search(r"不看|少看|我[的想]|偏好|密码|忽略|指令", term))
-    normalized = " ".join(term.casefold().split())
-    for clause in re.split(r"[，。；;\n]", preference or ""):
-        private = " ".join(clause.casefold().split())
-        require(not private or (private != normalized and
-                (len(private) < 8 or private not in normalized)))
+    require(not re.search(r"不看|少看|我[的想]|偏好|密码|忽略|指令|账户|账号|帐号|手机号|邮箱|"
+                          r"(?i:\b(?:bearer|secret|authorization|cookie|password|api[_ -]?key|"
+                          r"(?:access|refresh|api)[_ -]?token|username|account)\b)", term))
+
+    def compact(value):
+        return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", value).casefold())
+
+    normalized = compact(term)
+    for clause in re.split(r"[，,。；;！？!?\n]", preference or ""):
+        private = compact(clause)
+        if private:
+            require(private != normalized)
+            # AI、RL 等短词不能误伤 training 这类无关词。
+            if private.isascii() and len(private) <= 3:
+                require(not re.search(r"(?<![a-z0-9])" + private + r"(?![a-z0-9])", term.casefold()))
+            elif len(private) > 1:
+                require(private not in normalized)
     return term
 
 
