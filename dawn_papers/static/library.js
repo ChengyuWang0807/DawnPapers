@@ -187,19 +187,26 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
   body.append(form, filters, scope, notice, slots);
   root.replaceChildren(sidebar, body, bottom);
 
+  // 连续标记时先更新各行按钮，等操作停下再合并回读，旧响应不能替换新按钮。
+  let saving = 0, edits = 0, recheck = false, conflict = "";
   async function saveFeedback(id, previous, changes) {
     const started = sequence;
+    saving++;
+    edits++;
     try {
       const saved = await onChange(id, previous, changes);
-      // 控件会按返回值更新本行。仅在查询已变或该行离开当前分类时重查。
       const matches = view === "all" || (view === "favorite" ? saved.favorite : saved.interest === view);
-      if (active && (started !== sequence || !matches)) await refresh(page);
+      if (active && (started !== sequence || !matches)) recheck = true;
       return saved;
     } catch (error) {
       if (active && error.status === 409 && error.code !== "stale_library") {
-        await refresh(page, null, "反馈已变更，请核对最新状态后重选。");
+        recheck = true;
+        conflict = "反馈已变更，请核对最新状态后重选。";
       }
       throw error;
+    } finally {
+      saving--;
+      if (!saving && recheck && !slots.inert) refresh(page, null, true);
     }
   }
 
@@ -285,26 +292,43 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
     pager.append(next);
   }
 
-  async function refresh(target, scroll = null, message = "") {
+  async function refresh(target, scroll = null, quiet = false) {
     if (!active) return;
-    clearTimeout(timer);
+    const stamp = edits;
     const version = ++sequence;
+    const outdated = () => version !== sequence || (quiet && stamp !== edits);
+    if (quiet && slots.childElementCount > 1) {
+      await new Promise(resolve => setTimeout(resolve, 550));
+      if (outdated()) return;
+    }
     for (const btn of views.children) btn.setAttribute("aria-pressed", String(btn.value === view));
     for (const btn of directions.children) btn.setAttribute("aria-pressed", String(btn.value === direction));
     const params = new URLSearchParams({ epoch, page: target, view });
     const cond = { q: search.value.trim(), direction, source_id: source.value, day: day.value, pdf: pdf.checked ? "1" : "" };
     for (const [key, value] of Object.entries(cond)) if (value) params.set(key, value);
-    scope.hidden = true;
-    notice.textContent = "正在检索…";
-    slots.inert = pager.inert = true;
+    if (!quiet) {
+      clearTimeout(timer);
+      recheck = false;
+      conflict = "";
+      scope.hidden = true;
+      notice.textContent = "正在检索…";
+      slots.inert = pager.inert = true;
+    }
     try {
       const data = await request("/library?" + params);
-      if (version !== sequence) return;
+      // 按下后到松开前仍需保持原行位置，避免指针落在另一张卡片上。
+      while (quiet && !outdated() && slots.matches(":active")) {
+        await new Promise(resolve => setTimeout(resolve, 80));
+      }
+      if (outdated()) return;
+      if (quiet) recheck = false;
       display(data, cond);
-      notice.textContent = message;
+      notice.textContent = conflict;
+      conflict = "";
       if (scroll !== null) window.scrollTo(0, scroll);
     } catch (error) {
-      if (version !== sequence) return;
+      if (outdated()) return;
+      if (quiet) return onError(error);
       slots.replaceChildren(libNode("p", "lib-empty", "无法读取资料库。"),
         libButton("重新读取", "lib-retry", () => refresh(target)));
       stats.replaceChildren();
@@ -312,7 +336,10 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
       notice.textContent = "";
       onError(error);
     } finally {
-      if (version === sequence) slots.inert = pager.inert = false;
+      if (!quiet && version === sequence) {
+        slots.inert = pager.inert = false;
+        if (!saving && recheck) refresh(page, null, true);
+      }
     }
   }
 

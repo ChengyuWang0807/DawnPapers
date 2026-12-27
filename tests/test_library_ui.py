@@ -174,6 +174,38 @@ class LibraryUITests(unittest.TestCase):
           finish(result);
         """)
 
+    def test_category_marks_ignore_late_refresh_and_keep_rows_clickable(self):
+        self.run_page("""
+          const items=issue.cards.map(card=>({...item,card,
+            feedback:{...feedback,card_id:card.card_id,favorite:true}}));
+          reply={...result,items,total:items.length};
+          await show();
+          find(".lib-views button[value=favorite]").click(); await settle();
+          const rows=[...root.querySelectorAll(".lib-row")];
+          const mark=i=>rows[i].querySelector('button[value=favorite]');
+          const top=rows[1].getBoundingClientRect().top;
+          const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+          let release;
+          reply=new Promise(resolve=>release=resolve);
+          mark(0).click(); await wait(650);
+          assert(calls.length===3 && !find(".lib-items").inert && !mark(1).disabled &&
+                 rows[1].getBoundingClientRect().top===top,"重查期间其余行可点且位置稳定");
+          mark(1).click();
+          release({...result,items:items.slice(1),total:2});
+          await settle();
+          assert(rows[2].isConnected && mark(1).getAttribute("aria-pressed")==="false",
+                 "迟到的查询不能替换刚改过的行");
+          reply={...result,items:[{...items[2],feedback:{...items[2].feedback,interest:"interested"}}],total:1};
+          rows[2].querySelector('button[value=interested]').click();
+          await wait(650);
+          assert(writes.map(w=>w.id).join()===items.map(it=>it.card.card_id).join() &&
+                 writes[0].patch.favorite===false && writes[1].patch.favorite===false &&
+                 writes[2].patch.interest==="interested","连续提交至原卡");
+          assert(calls.length===4 && root.querySelectorAll(".lib-row").length===1 &&
+                 find(".lib-row").dataset.cardId===items[2].card.card_id &&
+                 control("interested").getAttribute("aria-pressed")==="true","合并回读并核对分类结果");
+        """,width=390)
+
     def test_feedback_and_conflict(self):
         self.run_page("""
           await show();
