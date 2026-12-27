@@ -541,13 +541,17 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   }
 
   // 按日期恢复而非按下拉框序号，新增一期不改变当前正在读的那一期。
-  async function sync(day) {
+  async function sync(day, passive = false) {
     const result = await request("/bootstrap");
     if (expired || result.library_epoch !== epoch) throw Object.assign(Error(), {code:"stale_library"});
     if (result.state !== "ready") throw Error();
     settings.append_count = result.settings.append_count;
+    settings.directions = result.settings.directions;
     const current = position();
     days.splice(0, days.length, ...(result.issue_days ?? []));
+    preparedDay = result.prepared_day;
+    // 隔夜页面可以翻到预备稿，轮询不能代替读者取正文。
+    if (preparedDay && !days.includes(preparedDay) && (current.day || !passive)) days.unshift(preparedDay);
     dates.replaceChildren(...days.map(d => new Option(d.replaceAll("-", "."), d)));
     if (days.includes(current.day)) dates.value = current.day;
     get("calendar").hidden = !root.hidden || !days.length;
@@ -683,6 +687,8 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   get("older").onclick = () => turn(dates.selectedIndex + 1);
   get("newer").onclick = () => turn(dates.selectedIndex - 1);
   tasks = taskPanel({request, settings, epoch, stale:report, sync, view,
+    prepared: () => preparedDay,
+    readToday: day => days.includes(day) ? turn(days.indexOf(day)) : sync(day).catch(report),
     displayed: () => !days.length ? null : !dates.disabled && issue?.day === dates.value ? issue : undefined});
   if (location.hash === "#library") showLibrary();
   else if (days.length) await turn(0);

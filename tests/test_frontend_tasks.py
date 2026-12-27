@@ -12,6 +12,7 @@ START = """
 const day = sample.issue.day;
 const ready = {...sample.ready, issue_days:[day]};
 ready.settings.append_count = 7;
+ready.settings.directions = ["AI Infra"];
 const job = {job_id:"job-1", day, action:"append", status:"running", stage:"正在核对原文",
   saved:0, target:7, briefs:0, pdf_count:0, reason:null, first_new_card_id:null,
   coverage:[{channel:"样本源",status:"partial",count:2}], warnings:[], found:2,
@@ -290,6 +291,94 @@ class TaskTests(unittest.TestCase):
           assert($("sources").value==="arXiv" && taskCalls.length===1,"返回仍在原筛选且未启动采集");
         """, 'taskReplies.push({...state,today:"2026-12-27",revision:0});', width=520)
 
+    def test_beijing_midnight_keeps_previous_and_offers_prepared(self):
+        self.run_reader("""
+          $("sources").value="X"; $("sources").dispatchEvent(new Event("change"));
+          const original=find("#stories article");
+          const tomorrow="2026-12-27";
+          taskReplies.push({...state,today:tomorrow,revision:0,prepared:2});
+          responses.push({...ready,prepared_day:tomorrow});
+          await nextCheck(); await settle();
+          assert($("days").value===day && $("append").hidden && $("sources").value==="X" &&
+                 original.isConnected && last().path==="/bootstrap","跨日只读状态，不切走往期");
+          assert(!$("newer").disabled && $("days").options[0].value===tomorrow,"能选择今日预备稿");
+          await click("newer",{...sample.issue,day:tomorrow});
+          assert($("days").value===tomorrow && !$("append").hidden && taskCalls.every(c=>c.method==="GET"),
+                 "只有显式阅读才发布，不启动生成任务");
+        ""","""
+          let nextCheck;
+          const timer=window.setTimeout;
+          window.setTimeout=(fn,delay,...args)=>delay===300000 ? (nextCheck=fn,0) : timer(fn,delay,...args);
+          taskReplies.push(state);
+        """,width=375)
+
+    def test_restart_resume_on_small_screen_and_follow_shifted_article(self):
+        self.run_reader("""
+          const visible = el => {
+            const r=el.getBoundingClientRect();
+            return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el;
+          };
+          const article = () => find('[data-card-id="k-r"]');
+          window.scrollTo(0,article().getBoundingClientRect().top+scrollY+35);
+          const offset=article().getBoundingClientRect().top;
+          const initialScroll = scrollY;
+          $("task").scrollTop=$("task").scrollHeight;
+          assert(visible($("task-toggle")) && visible($("task-retry")),"长提示下仍可收起和重试");
+          taskReplies.push(job,done,{...state,revision:2,job:done}); responses.push(ready,updated);
+          $("task-retry").click(); await settle();
+          $("task-toggle").click();
+          await settle(2200);
+          assert(taskCalls[1].path==="/tasks/job-1/retry" && taskCalls[2].path==="/tasks/job-1?epoch=e1",
+                 "重启后只续接原任务");
+          assert(scrollY>initialScroll && Math.abs(article().getBoundingClientRect().top-offset)<2,
+                 "新增插入被降序的在读卡前，原文仍在同一屏幕位置");
+          $("task-toggle").click();
+          $("task").scrollTop=$("task").scrollHeight;
+          assert(visible($("task-view")),"小屏能查看新增");
+        ""","""
+          sample.issue.cards[1].summary="保留当前阅读位置。".repeat(160);
+          sample.issue.feedback=updated.feedback={"k-r":{favorite:false,interest:"dismissed"}};
+          taskReplies.push({...state,job:{...job,status:"failed",stage:"任务中断",saved:2,
+            reason:"本次任务已中断，已保存的内容仍可阅读。",warnings:["模拟一条很长的说明。".repeat(60)]}});
+        """,width=375)
+
+    def test_paused_empty_library_topic_only(self):
+        self.run_reader("""
+          assert($("generate").hidden && !$("append-form").hidden,"全关空库仍可按主题出刊");
+          $("append").click();
+          assert(taskCalls.length===1 && $("append-options").open,"须先填写公开主题");
+          input("once-topic","端侧推理"); taskReplies.push(job); $("append").click(); await settle();
+          assert(lastTask().data.action==="append" && lastTask().data.topic==="端侧推理" &&
+                 lastTask().data.revision===0 && lastTask().data.day===day,"定向出刊只作用于今日");
+        ""","""
+          ready.settings.directions=[];
+          responses.splice(0,2,{...ready,issue_days:[]});
+          taskReplies.push({...state,revision:0});
+        """,width=375)
+
+    def test_disabled_schedule_cannot_install(self):
+        self.exercise("""
+          responses.push({official:true,enabled:true,synced:true,status:"已暂停日常出刊",next_run:null,advanced:null});
+          $("schedule-panel").open=true; await settle(); await idle();
+          assert($("install-plan").disabled && !$("remove-plan").disabled && $("schedule-hint").innerText.includes("方向"),
+                 "自动运行关闭时可移除已注册计划，不可启用");
+          $("install-plan").click();
+          assert(calls.length===2,"无效注册不提交");
+        """,startup=START+"ready.settings.auto_run=false;responses.splice(1);",width=375)
+
+    def test_paused_with_history_only_targets_today(self):
+        self.run_reader("""
+          assert($("days").value===day && $("append").innerText.includes("今天"),"区分阅读日期和生成日期");
+          $("append-options").open=true;
+          input("once-topic","端侧推理"); taskReplies.push({...job,day:today}); $("append").click(); await settle();
+          assert(lastTask().data.day===today && lastTask().data.revision===0 && $("days").value===day,
+                 "只给今日出刊，不在往期追加或自动翻页");
+        ""","""
+          ready.settings.directions=[];
+          const today="2026-12-27";
+          taskReplies.push({...state,today,revision:0});
+        """,width=375)
+
     def test_once_count_topic_and_reset(self):
         self.run_reader("""
           assert(!ready.settings.directions.length && !$("append").disabled && !$("append-options").open,
@@ -303,7 +392,7 @@ class TaskTests(unittest.TestCase):
           input("once-count","15"); input("once-topic","  端侧推理  ");
           assert($("append").innerText.includes("15"),"本次目标");
           taskReplies.push(done,{...state,revision:2,job:done});
-          responses.push(ready,updated);
+          responses.push({...ready,settings:{...ready.settings,directions:["AI Infra"]}},updated);
           $("append").click(); await settle();
           const first = taskCalls[1].data;
           assert(first.action==="append" && first.count===15 && first.topic==="端侧推理" &&
@@ -314,7 +403,7 @@ class TaskTests(unittest.TestCase):
           $("append").click(); await settle();
           assert(lastTask().data.count===1 && !("topic" in lastTask().data),"只改数量");
           assert(document.documentElement.scrollWidth<=innerWidth,"窄屏表单无溢出");
-        """, "taskReplies.push(state);", width=520)
+        """, "ready.settings.directions=[];taskReplies.push(state);", width=520)
 
     def test_schedule_advanced_separate_save_explicit_registration(self):
         self.exercise("""
@@ -325,7 +414,8 @@ class TaskTests(unittest.TestCase):
           $("plan-advanced").open=true; $("custom-plan").click();
           assert(!$("plan-fields").hidden && $("save-plan").matches(":enabled") && $("install-plan").disabled,
                  "高级修改不能偷用旧值注册");
-          for (const [key,value] of [["evening","17:59"],["morning","12:00"],["retries","-1"],["retry_minutes","0"]]) {
+          for (const [key,value] of [["evening","17:59"],["morning","12:00"],["retries","-1"],
+            ["retry_minutes","0"],["retries","97"],["retry_minutes","1441"]]) {
             const old=$(key).value;
             input(key,value); $("save-plan").click();
             assert(calls.length===2 && !$("plan-editor").checkValidity() && $("setup").checkValidity(),

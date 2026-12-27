@@ -90,8 +90,8 @@
                       <label>清晨更新<input form="plan-editor" id="morning" type="time" min="00:00" max="11:59" required></label>
                     </div>
                     <div class="schedule">
-                      <label>重试间隔<input form="plan-editor" id="retry_minutes" type="number" min="1" required>分钟</label>
-                      <label>最多重试<input form="plan-editor" id="retries" type="number" min="0" required>次</label>
+                      <label>重试间隔<input form="plan-editor" id="retry_minutes" type="number" min="1" max="1440" required>分钟</label>
+                      <label>最多重试<input form="plan-editor" id="retries" type="number" min="0" max="96" required>次</label>
                     </div>
                   </template>
                   <p id="plan-message" role="status"></p>
@@ -170,6 +170,7 @@
     <div id="paper-end">
       <button id="generate" class="primary" hidden>生成今日日报</button>
       <form id="append-form" autocomplete="off" hidden>
+        <p id="topic-required" hidden>所有方向已关闭。可指定主题生成今天的内容，或在个人设置中开启方向。</p>
         <details id="append-options">
           <summary>指定本次数量或主题</summary>
           <div class="append-fields">

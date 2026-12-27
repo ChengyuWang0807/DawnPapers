@@ -28,10 +28,12 @@ export function scheduleEditor(request, run, timeLabel) {
     fields.hidden = fields.disabled = !custom.checked;
     const edited = changed();
     install.textContent = plan.enabled ? "更新 Windows 计划" : "启用 Windows 计划";
-    install.disabled = !plan.official || edited || dirty;
+    const paused = !$("auto_run").checked || !document.querySelector("#directions :checked");
+    install.disabled = !plan.official || paused || edited || dirty;
     remove.disabled = !plan.official || !plan.enabled;
     save.disabled = !edited;
     hint.textContent = !plan.official ? "测试环境不允许启用、更新或取消 Windows 计划。" :
+      paused ? "启用或更新计划前，请开启自动运行、至少选择一个方向并保存设置。" :
       dirty || edited ? "请先分别保存修改的偏好或高级时间，再更新系统计划。" :
       "仅按当前库已保存的设置注册。取消计划不会删除日报或偏好。";
   }

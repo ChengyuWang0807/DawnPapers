@@ -15,7 +15,7 @@ export function coverageLabel(item) {
     item.message].filter(Boolean).join(" · ");
 }
 
-export function taskPanel({request, epoch, settings, displayed, sync, view, stale}) {
+export function taskPanel({request, epoch, settings, displayed, sync, view, stale, prepared, readToday}) {
   const $ = id => document.getElementById(id);
   const scope = "?epoch=" + encodeURIComponent(epoch);
   const panel = $("task"), toggle = $("task-toggle"), meter = $("task-meter");
@@ -24,6 +24,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   const count = $("once-count"), topic = $("once-topic");
   const jobPath = job => "/tasks/" + encodeURIComponent(job.job_id);
   const active = (value = job) => ["running","retry_wait"].includes(value?.status);
+  const paused = () => settings.directions?.length === 0;
+  const hasDraft = () => state && prepared() === state.today;
   let state, job, timer, busy = false, expired = false, pending, sequence = 0;
   let blocked = false, hiddenByUser = false, compact = false, needsClear = false;
 
@@ -37,7 +39,9 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   function caption() {
     count.placeholder = settings.append_count;
     const amount = options.open && count.value && count.validity.valid ? count.value : settings.append_count;
-    append.textContent = (options.open && topic.value.trim() ? "按主题再加 " : "再加 ") + amount + " 条";
+    const targeted = paused() || (options.open && topic.value.trim());
+    const prefix = targeted && displayed()?.day !== state?.today ? "为今天生成 " : targeted ? "按主题再加 " : "再加 ";
+    append.textContent = prefix + amount + " 条";
   }
   form.oninput = () => { checkTopic(); caption(); };
   options.ontoggle = () => {
@@ -48,12 +52,15 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   function redraw() {
     const daily = displayed();
     const current = state && daily?.day === state.today;
-    update.hidden = !state || !daily;
-    update.textContent = current ? "检查更新" : state?.revision ? "检查今日更新" : "生成今日日报";
+    update.hidden = !state || !daily || (paused() && !hasDraft());
+    update.textContent = hasDraft() ? "阅读今日预备稿" :
+      current ? "检查更新" : state?.revision ? "检查今日更新" : "生成今日日报";
     update.title = state ? state.today + (state.prepared ? " · 已预备 " + state.prepared + " 条" : "") : "";
-    create.hidden = !state || daily !== null;
-    create.textContent = state?.revision ? "读取今日日报" : "生成今日日报";
-    append.hidden = form.hidden = !current;
+    const needsTopic = paused() && !state?.revision && !hasDraft();
+    create.hidden = !state || daily !== null || needsTopic;
+    create.textContent = state?.revision || hasDraft() ? "读取今日日报" : "生成今日日报";
+    append.hidden = form.hidden = !current && !(state && daily !== undefined && needsTopic);
+    $("topic-required").hidden = !paused();
     caption();
     for (const el of [update, append, create]) el.disabled = busy || active() || expired || blocked;
     count.disabled = topic.disabled = append.disabled;
@@ -106,7 +113,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     $("task-retry").hidden = !retry;
     $("task-retry").textContent = job?.status === "retry_wait" ? "立即重试" : "手动重试";
     $("task-read").hidden = !blocked;
-    $("task-view").hidden = active() || !job?.first_new_card_id;
+    $("task-view").hidden = active() || job?.draft || !job?.first_new_card_id;
     $("task-view").textContent = needsClear ? "清除筛选并查看" : "查看新增内容 →";
     $("task-close").hidden = active() || busy;
     for (const el of panel.querySelectorAll(".task-actions button")) {
@@ -176,8 +183,9 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
         const previous = state;
         state = result;
         accept(result.job);
-        if (conflict || (previous && (previous.today !== state.today || previous.revision !== state.revision))) {
-          await sync(state.today);
+        if (conflict || (previous && (previous.today !== state.today || previous.revision !== state.revision ||
+            previous.prepared !== state.prepared))) {
+          await sync(state.today, !conflict);
         }
       }
     } catch (error) {
@@ -259,11 +267,17 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       redraw();
     } catch (error) { fail(error); redraw(); }
   };
-  update.onclick = () => submit("generate");
-  create.onclick = () => state.revision ? read(false, true) : submit("generate");
+  update.onclick = () => hasDraft() ? readToday(state.today) : submit("generate");
+  create.onclick = () => state.revision || hasDraft() ? readToday(state.today) : submit("generate");
   form.onsubmit = event => {
     event.preventDefault();
     checkTopic();
+    if (paused() && (!options.open || !topic.value.trim())) {
+      options.open = true;
+      topic.setCustomValidity("所有方向已关闭，请填写本次公开技术主题。");
+      topic.reportValidity();
+      return;
+    }
     if (!append.disabled && !append.hidden && form.reportValidity()) submit("append");
   };
   read();
