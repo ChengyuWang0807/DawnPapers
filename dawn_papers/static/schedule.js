@@ -11,6 +11,9 @@ export function scheduleEditor(request, run, timeLabel) {
     epoch = current;
     plan = null;
     panel.hidden = !epoch;
+    $("schedule-intent").textContent = epoch
+      ? "此开关仅影响当前库，关闭后仍可手动生成。保存偏好不会启用或取消 Windows 计划。"
+      : "这里只保存本库偏好。如需自动出刊，请在个人设置的「Windows 计划与高级时间」中另行启用。";
     panel.open = $("plan-advanced").open = false;
     $("schedule-controls").hidden = true;
     fields.replaceChildren();
@@ -34,8 +37,8 @@ export function scheduleEditor(request, run, timeLabel) {
     save.disabled = !edited;
     hint.textContent = !plan.official ? "测试环境不允许启用、更新或取消 Windows 计划。" :
       paused ? "启用或更新计划前，请开启自动运行、至少选择一个方向并保存设置。" :
-      dirty || edited ? "请先分别保存修改的偏好或高级时间，再更新系统计划。" :
-      "仅按当前库已保存的设置注册。取消计划不会删除日报或偏好。";
+      dirty || edited ? "请先保存修改的偏好或高级时间。" : "";
+    hint.hidden = !hint.textContent;
   }
 
   function show(result, action) {
@@ -44,10 +47,14 @@ export function scheduleEditor(request, run, timeLabel) {
     plan = result;
     const labels = [plan.status];
     if (plan.enabled && !plan.synced) labels.push("与本库设置未同步");
-    if (plan.next_run) labels.push("下次运行 " + timeLabel(plan.next_run) + "（北京时间）");
+    if (plan.enabled && plan.next_run) labels.push("下次运行 " + timeLabel(plan.next_run) + "（北京时间）");
     note.textContent = labels.join(" · ");
     note.className = plan.enabled && !plan.synced ? "error" : "";
     $("schedule-controls").hidden = false;
+    const scope = $("schedule-scope");
+    scope.hidden = !plan.official;
+    scope.textContent = "计划只为当前选中的库运行，使用该库已保存的设置。" +
+      (plan.enabled ? "取消后，本机当前和之后选用的库都将暂停自动出刊，直到重新启用计划。" : "");
     if (!fields.children.length) fields.append($("plan-inputs").content.cloneNode(true));
     custom.checked = !!plan.advanced;
     for (const [key, value] of Object.entries(plan.advanced ?? defaults)) {
@@ -87,6 +94,9 @@ export function scheduleEditor(request, run, timeLabel) {
   panel.oninput = () => { message.textContent = ""; update(); };
   install.onclick = () => send("install");
   remove.onclick = () => send("remove");
+  fields.onkeydown = event => {
+    if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+  };
   $("plan-editor").onsubmit = event => { event.preventDefault(); save.click(); };
   save.onclick = () => {
     if (!custom.checked) return send("save", null);

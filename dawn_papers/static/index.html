@@ -60,7 +60,7 @@
           <section>
             <div class="row">
               <h2><label for="auto_run">每天自动生成日报</label></h2>
-              <input id="auto_run" type="checkbox" role="switch">
+              <input id="auto_run" type="checkbox" role="switch" aria-describedby="schedule-intent">
             </div>
             <div class="schedule">
               <label>希望每天几点看到日报
@@ -69,20 +69,22 @@
               </label>
               <label><input id="notify" type="checkbox">完成后通知我</label>
             </div>
-            <p>关闭自动运行只会暂停自动工作，仍可手动生成和更新。保存偏好不会注册 Windows 计划。</p>
+            <p id="schedule-intent"></p>
+            <p>本版不会主动唤醒电脑，关机或休眠期间不保证出刊。仅当 Windows 计划和本库自动运行都已开启，恢复登录或再次启动时才会检查漏跑。</p>
             <details id="schedule-panel" hidden>
               <summary>Windows 计划与高级时间</summary>
               <p id="schedule-note" role="status"></p>
               <button type="button" class="link" id="schedule-check">重新读取计划</button>
               <div id="schedule-controls" hidden>
+                <p id="schedule-scope" hidden></p>
                 <div class="row">
-                  <button type="button" id="install-plan">启用 Windows 计划</button>
-                  <button type="button" id="remove-plan">取消 Windows 计划</button>
+                  <button type="button" id="install-plan" aria-describedby="schedule-scope">启用 Windows 计划</button>
+                  <button type="button" id="remove-plan" aria-describedby="schedule-scope">取消 Windows 计划</button>
                 </div>
                 <p id="schedule-hint"></p>
                 <details id="plan-advanced">
                   <summary>自定义前夜、清晨和重试时间</summary>
-                  <p>均为北京时间。单独保存到当前库，更新 Windows 计划后才会同步到系统。</p>
+                  <p>均为北京时间。单独保存到当前库，启用或更新 Windows 计划后才会同步。</p>
                   <label><input form="plan-editor" type="checkbox" id="custom-plan"> 使用自定义时间</label>
                   <fieldset id="plan-fields" hidden></fieldset>
                   <template id="plan-inputs">
