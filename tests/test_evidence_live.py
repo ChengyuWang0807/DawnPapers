@@ -63,6 +63,12 @@ class VerifyTests(unittest.TestCase):
     def verify(self, row, cancelled=lambda: False):
         return evidence.verify(row, self.folder, cancelled=cancelled)
 
+    def test_pdf_line_end_hyphen_stays_readable(self):
+        import pypdfium2 as pdfium
+        from contextlib import closing
+        with closing(pdfium.PdfDocument(sample_pdf(pages=[["We test on Example-", "Hard."]]))) as doc:
+            self.assertEqual(evidence._text(doc, 0), "We test on Example-Hard.")
+
     def check_selected_page(self, tables, expected, label):
         self.paper["version"] = "v2"
         first = ["Synthetic Study", "Abstract", "We evaluate the complete system on two public benchmarks.",

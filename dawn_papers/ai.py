@@ -29,7 +29,9 @@ _WRITE = """按输入顺序为有足够证据的事件写卡。每卡只写一�
 title、summary、detail 中所有阿拉伯数字（含型号）必须逐处用 claims 标注 field、在该字段唯一出现的
 连续原文 text 和 evidence_id；text 包含完整数字和单位，单位可以直译，须与所属片段一致，不换算、不舍入、不推导。不含数字时 claims 为空数组。
 正文避免反复抄写型号，不为凑数字引入无证据的细节。每张卡标题、摘要和详述均须包含中文。
-不编造数据，证据不足省略该事件。沿用各事件输入的 direction，给出至多五个简短技术标签。"""
+不编造数据，证据不足省略该事件。给出至多五个简短技术标签。
+按原文的主要贡献核对 direction，初选可能仅凭标题。工具调用和任务执行归 Agent，图像、音视频理解或生成归多模态。
+不要仅凭基准名分类。短讯只归 AI 产品。若主方向不在可选范围内，省略该事件。"""
 
 _CANCEL = "已停止，未采用本次模型结果。"
 
@@ -276,9 +278,8 @@ def write_cards(candidates, context, *, progress, cancelled, runner=None) -> dic
             if context.get("retry"):
                 instruction += ("\n本次为重试。只保留最有代表性的原始数值，尽量只在详述中出现一次。"
                                 "遇到复杂单位或缺少明确对照时，改为有证据的定性描述。")
-                enabled = [d for d in DIRECTIONS if d in context.get("directions", ())]
-                if enabled and not context.get("topic"):
-                    instruction += ("若主方向明显误分，按研究贡献纠正。可选方向为" + "、".join(enabled) + "。")
+            enabled = DIRECTIONS if (context.get("topic") or "").strip() else context.get("directions", DIRECTIONS)
+            instruction += "\n可选方向为" + "、".join(d for d in DIRECTIONS if d in enabled) + "。"
             raw, result["usage"] = _call(runner, instruction, check.WRITE,
                                          {"candidates": pending}, cancelled)
             check.require(set(raw) == {"cards"} and isinstance(raw["cards"], list))

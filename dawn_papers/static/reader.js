@@ -61,9 +61,11 @@ function locationLabel(item) {
   return [item.source_id, item.version, item.pdf && "第 " + item.page + " 页", item.section].filter(Boolean).join(" · ");
 }
 
-function showProof(item) {
+function showProof(item, claim) {
   const box = dialog("proof", "原文依据");
-  box.append(node("h2", "", locationLabel(item)), node("p", "", item.excerpt));
+  box.append(node("h2", "", locationLabel(item)));
+  if (claim) box.append(node("strong", "claim-label", "正在核对「" + claim + "」"));
+  box.append(node("p", "", item.excerpt));
   const actions = node("div", "actions");
   box.append(actions);
   if (item.pdf) {
@@ -128,8 +130,9 @@ function proofList(card, evidence) {
     const item = proofItem(card, evidence, id);
     if (!item) continue;
     const row = node("div", "proof-row");
-    row.append(node("strong", "", locationLabel(item)), node("p", "", item.excerpt));
+    row.append(node("strong", "", locationLabel(item)));
     if (item.warning) row.append(node("p", "muted", item.warning));
+    row.append(node("p", "", item.excerpt));
     if (item.pdf) {
       row.append(link("PDF 第 " + item.page + " 页 ↗", item.pdf + "#page=" + item.page));
       if (item.preview) row.append(button("查看证据图", "", () => showProof(item)));
@@ -160,7 +163,7 @@ function annotated(tag, card, field, evidence) {
     if (matches.some(other => other !== match && other.start < end && other.end > start)) continue;
     const mark = button(text.slice(start, end), "claim", () => {
       mark.focus({ preventScroll: true });
-      showProof(item);
+      showProof(item, mark.textContent);
     });
     mark.title = "查看原文依据";
     el.append(text.slice(offset, start), mark);
@@ -198,7 +201,7 @@ function dateLabel(card, day) {
   const date = card.event_at && new Date(card.event_at);
   if (!date || !Number.isFinite(date.getTime())) return "收录于 " + day.slice(5).replace("-", ".");
   if (card.date_precision === "day") return card.event_at.slice(5, 10).replace("-", ".") + " 公告";
-  if (card.kind === "brief") return timeLabel(card.event_at).replace("/", ".") + " 北京时间";
+  if (card.kind === "brief") return "发布于 " + timeLabel(card.event_at).replace("/", ".") + " 北京时间";
   return beijing.format(date).replace("/", ".");
 }
 
@@ -219,6 +222,9 @@ function cardInfo(card, day, evidence, previous) {
   function references() {
     const refs = node("div", "references");
     if (source?.pdf) refs.append(link("PDF", source.pdf, "pdf"));
+    else if (card.material === "paper" || card.source_id === "arXiv") {
+      refs.append(node("span", "muted", "本地 PDF 暂不可用"));
+    }
     if (url && !source?.pdf) refs.append(link(card.source_id === "GitHub Releases" ? "发布记录 ↗" : "原文 ↗", url));
     return refs;
   }
@@ -230,6 +236,9 @@ function cardInfo(card, day, evidence, previous) {
     box.append(info, node("h2", "", card.original_title || name),
       annotated("h3", card, "title", evidence), annotated("p", card, "summary", evidence),
       annotated("p", card, "detail", evidence));
+    if (brief && [card.title, card.summary, card.detail].some(t => t?.includes("次日"))) {
+      box.append(node("p", "muted", "「次日」指原帖所说的下一天。发帖地与北京可能跨日，请核对原文时区。"));
+    }
     if (card.tags?.length) box.append(node("p", "muted", card.tags.join("　·　")));
     const refs = references();
     if (source?.pdf && url) refs.append(link("原文 ↗", url));
@@ -720,7 +729,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     const day = dates.value;
     const path = "/sources" + scope + (day ? "&day=" + encodeURIComponent(day) : "");
     inspect("catalog", "信息源目录", path, (content, data, box) => {
-      content.append(node("p", "muted", (data.day || "暂无日报") + " · 按主出处统计，发现渠道不重复计入。"));
+      content.append(node("p", "muted", (data.day || "暂无日报") + " · 按主出处统计，发现渠道不重复计入。这里显示渠道检查情况，单篇依据见「深入总结」。"));
       const cutoff = data.day && queryCutoff(data);
       if (cutoff) content.append(node("p", "muted",
         "本期最近一次查询截止 " + cutoff + "（北京时间）" +
@@ -742,7 +751,9 @@ export async function openReader(days, topics, request, epoch, settings, prepare
         history.disabled = !item.total;
         actions.append(title, local, history);
         if (original(item)) actions.append(link("原站 ↗", original(item)));
-        const info = [coverageLabel({status:item.status, message:item.message}), timeLabel(item.checked_at),
+        const coverage = item.status === "unknown" && item.count ? "未单独扫描此来源" :
+          coverageLabel({status:item.status, message:item.message});
+        const info = [coverage, timeLabel(item.checked_at),
           item.publishers?.length && "发布者 " + item.publishers.join("、"),
           item.channels?.length && "发现渠道 " + item.channels.join("、")].filter(Boolean);
         row.append(actions, node("div", "muted", info.join(" · ")));

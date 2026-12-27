@@ -68,7 +68,8 @@ def _paper_version(candidate, cancelled):
 
 def _text(doc, index):
     with closing(doc[index]) as page, closing(page.get_textpage()) as text:
-        return net.clean(text.get_text_bounded(), 18000)
+        # PDFium 将行尾连字符读成控制符。还原纸面上的短横线，保留模型名和量级。
+        return net.clean(text.get_text_bounded().replace("\x02", "-"), 18000)
 
 
 def _preview(doc, index):

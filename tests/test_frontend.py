@@ -78,6 +78,8 @@ MOCK = r"""
 const $ = id => document.getElementById(id);
 const assert = (ok, name) => { if (!ok) throw Error(name); };
 const calls = [];
+const scheduleCalls = [];
+let scheduleResult = {official:false,enabled:false,synced:false,advanced:null,next_run:null};
 const taskCalls = [];
 const taskReplies = [];
 const responses = [sample.boot];
@@ -91,6 +93,11 @@ window.fetch = async (path, options) => {
       : new Response("", {status:404});
   }
   const {method, headers, body} = options;
+  if (path.startsWith("/schedule")) {
+    scheduleCalls.push({path, method, data:body && JSON.parse(body), token:headers?.["X-Session-Token"]});
+    if (scheduleResult === "timeout") throw new DOMException("timeout", "TimeoutError");
+    return Response.json(scheduleResult);
+  }
   if (path.startsWith("/tasks")) {
     taskCalls.push({path, method, data:body && JSON.parse(body), token:headers?.["X-Session-Token"]});
     const result = await (taskReplies.length ? taskReplies.shift() :
@@ -147,12 +154,21 @@ class FrontendTests(unittest.TestCase):
           assert(last().path === "/bootstrap" && last().method === "GET", "首次读取");
           assert(selected() === 9 && noSave(), "初始状态");
           assert(!$("advanced").open && $("personal").hidden, "首次设置范围");
-          assert($("schedule-panel").hidden && $("schedule-intent").innerText.includes("另行启用") &&
-                 $("setup").innerText.includes("不会主动唤醒电脑"), "首次保存只记住偏好");
+          assert($("schedule-controls").hidden && $("schedule-intent").innerText.includes("保存后") &&
+                 $("how-it-works").hidden, "首次只保存偏好");
+          await click("schedule-help");
+          assert(!$("how-it-works").hidden && $("how-it-works").innerText.includes("不会主动唤醒") &&
+                 $("schedule-help").getAttribute("aria-expanded")==="true","展开问号说明");
           assert($("reading_time").value === defaultTime, "读取服务默认值");
           assert($("initial_limit").value === "10" && $("append_count").value === "5", "新库默认首批 10、每次追加 5");
-          assert(document.querySelectorAll("[type=time]").length === 1, "唯一时间");
+          assert(document.querySelectorAll("[type=time]:not(:disabled)").length === 1, "唯一时间");
+          input("reading_time","09:45");
+          document.querySelector("#directions input").click();
+          await click("auto_run");
           await click("pick", sample.empty);
+          assert(selected()===8 && $("reading_time").value==="09:45" && !$("auto_run").checked, "先填写再选空目录");
+          document.querySelector("#directions input").click();
+          await click("auto_run");
           assert(!$("personal").hidden, "空目录可直接填写研究偏好");
           input("research_preference", "新库偏好");
           assert(last().path === "/setup/pick" && last().method === "POST", "选择目录");
@@ -174,7 +190,8 @@ class FrontendTests(unittest.TestCase):
           assert(!create.settings.directions.length && !create.display_path, "全关且不传路径");
           assert(create.settings.research_preference === "新库偏好", "新库保存偏好");
           assert(create.settings.initial_limit === 10 && create.settings.append_count === 5, "收起高级设置也能使用默认值");
-          assert(!$("personal").hidden && $("notice").textContent.includes("已保存"), "进入个人设置");
+          assert(!$("back-to-paper").hidden && $("back-to-paper").textContent.includes("前往日报") && !$("personal").hidden &&
+                 $("notice").textContent.includes("已保存"), "首存后只有一个前往日报入口");
           assert(!$("schedule-panel").hidden && $("schedule-intent").innerText.includes("仍可手动生成"),
                  "个人设置区分库级开关和系统计划");
           input("research_preference", "关注推理效率");
@@ -195,18 +212,24 @@ class FrontendTests(unittest.TestCase):
         self.exercise("""
           await click("pick", sample.empty);
           responses.push(null);
+          window.confirm = () => true;
+          input("research_preference","保留输入");
           $("pick").click();
-          assert(!$("path").textContent && $("save").disabled, "重选立即清除");
           await idle();
-          assert(noSave(), "选择器取消");
+          assert(!$("save").disabled && $("path").textContent === sample.empty.display_path &&
+                 $("research_preference").value === "保留输入", "取消重选仍可保存原目标草稿");
           await click("pick", sample.blocked);
-          assert(noSave() && $("hint").textContent === sample.blocked.message, "拒绝覆盖");
+          assert(!$("save").disabled && $("hint").textContent === sample.blocked.message &&
+                 $("path").textContent === sample.empty.display_path, "拒绝覆盖，原选择仍有效");
           await click("pick", sample.empty);
           await click("cancel");
           assert(noSave() && !$("path").textContent, "取消整页");
           await click("pick", sample.empty);
           await click("save", sample.errors.pick_invalid);
           assert(noSave() && !$("path").textContent, "目录变化");
+          await click("pick", {...sample.existing, settings:sample.boot.defaults});
+          assert($("schedule-intent").innerText.includes("保存后可查看该库") &&
+                 !$("schedule-intent").innerText.includes("准备，"), "关联前不猜已有库的自定义时间");
           await click("pick", sample.existing);
           assert(!$("options").disabled && !selected() && !$("personal").hidden, "可编辑且保留全关");
           $("advanced").querySelector("summary").click();
@@ -433,7 +456,7 @@ class FrontendTests(unittest.TestCase):
           const marks = story.querySelectorAll(".claim");
           assert(marks.length === 2 && story.querySelector(".pdf"), "两处数字与本地 PDF");
           marks[0].click();
-          assert(jump() === "/assets/pdf-espa?epoch=e1#page=1", "第 1 页");
+          assert(jump() === "/assets/pdf-espa?epoch=e1#page=1" && $("proof").innerText.includes("24 GB 显存"), "原数字和第 1 页");
           $("proof").close();
           await click("theme");
           const expand = story.querySelector(".expand");
@@ -454,10 +477,12 @@ class FrontendTests(unittest.TestCase):
           $("detail").querySelector(".close").click();
           assert(!$("detail").open && scrollY === position, "恢复原位置");
           document.querySelector(".brief .expand").click();
+          assert($("detail").innerText.includes("请核对原文时区"),"跨日预告提示核对原时区");
           $("detail").querySelector(".claim").click();
           assert($("proof").innerText.includes("PST") && !$("proof").querySelector(".pdf"), "网页依据");
         """, query="", startup="""
           pdfFiles.add("/assets/pdf-espa?epoch=e1");
+          sample.issue.cards[2].summary += "发帖次日兑现仍待核对。";
           sample.ready.issue_days = [sample.issue.day];
           responses.splice(0, 1, sample.ready, sample.issue);
         """)
@@ -465,6 +490,7 @@ class FrontendTests(unittest.TestCase):
     def test_reader_rejects_ambiguous_claims_and_missing_files(self):
         self.exercise("""
           assert(!document.querySelector("#stories .claim, #stories .pdf"), "缺失 PDF 禁止跳转");
+          assert($("stories").innerText.includes("本地 PDF 暂不可用"),"缺失原因直接可见");
           assert(document.querySelector("#stories .meta a[href^=https]"), "保留原文");
           pdfFiles.add("/assets/pdf-espa?epoch=e1");
           await click("older", previous);

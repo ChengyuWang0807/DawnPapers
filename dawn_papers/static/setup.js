@@ -6,7 +6,7 @@ const byId = id => document.getElementById(id);
 const names = {
   directions: "研究方向", research_preference: "我的研究偏好",
   initial_limit: "首批展示数量", append_count: "每次追加数量",
-  auto_run: "每天自动生成日报", reading_time: "阅读时间", notify: "完成后通知我",
+  advanced: "自动生成时间", auto_run: "每天自动生成日报", reading_time: "阅读时间", notify: "完成后通知我",
 };
 const topics = ["模型架构", "模型训练", "模型推理", "AI Infra", "Agent", "上下文工程", "多模态", "具身智能", "AI 产品"];
 const boxes = topics.map(topic => {
@@ -21,7 +21,7 @@ const boxes = topics.map(topic => {
 
 let state, token, pick, draft, pending;
 let busy = false;
-const plan = scheduleEditor(request, run, timeLabel);
+const plan = scheduleEditor(request, run, timeLabel, update);
 
 function notice(text = "", kind = "") {
   const area = byId("notice");
@@ -100,7 +100,13 @@ function changes() {
 function update() {
   if (byId("setup").hidden) return;
   const changed = changes();
-  plan.update(!!draft || Object.keys(changed).length > 0);
+  const modified = Object.keys(changed).length || "advanced" in plan.changes();
+  plan.update(!!draft || !!modified, existing());
+  byId("restore").disabled = busy || !!(plan.waiting() && draft && "advanced" in draft.changes);
+  window.onbeforeunload = modified || draft ? event => {
+    event.preventDefault();
+    event.returnValue = true;
+  } : null;
   for (const key of ["initial_limit", "append_count"]) {
     byId(key).setCustomValidity(Number.isNaN(changed[key]) ? "请输入 1 至 15 的整数。" : "");
   }
@@ -112,16 +118,18 @@ function update() {
     ? "日常推荐已暂停，仍可查看历史日报和资料库。"
     : "全部关闭后将暂停日常推荐，仍可查看历史日报和资料库。";
   byId("pick").disabled = !!draft;
-  byId("save").disabled = busy || !!draft || (!pick && (!ready() || !Object.keys(changed).length));
+  byId("save").disabled = busy || !!draft || (!pick && (!ready() || !modified ||
+    (plan.waiting() && "reading_time" in changed)));
 }
 
 function showLocation() {
-  plan.reset(ready() && !pick ? state.library_epoch : null);
+  plan.preview(!!pick);
   byId("path").textContent = pick?.display_path ?? state.display_path ?? "";
   byId("pick").textContent = pick ? "重新选择" : ready() ? "更换资料库" : "选择文件夹";
   byId("open-folder").hidden = !ready();
   byId("open-folder").disabled = !!pick;
   byId("back-to-paper").hidden = !ready() || !!pick;
+  byId("back-to-paper").textContent = state.issue_days?.length ? "← 返回日报" : "前往日报 →";
   byId("hint").className = pick ? "pending" : "";
   byId("hint").textContent = pick
     ? (ready() ? "尚未切换。" : "尚未关联。") +
@@ -145,7 +153,10 @@ function showDraft() {
     const term = document.createElement("dt");
     const detail = document.createElement("dd");
     term.textContent = names[key];
-    if (Array.isArray(value)) detail.textContent = value.join("、") || "全部关闭";
+    if (key === "advanced") detail.textContent = value
+      ? value.evening + " 准备，" + value.morning + " 更新，间隔 " + value.retry_minutes + " 分钟，最多重试 " + value.retries + " 次"
+      : "跟随阅读时间";
+    else if (Array.isArray(value)) detail.textContent = value.join("、") || "全部关闭";
     else if (typeof value === "boolean") detail.textContent = value ? "开启" : "关闭";
     else detail.textContent = value === "" ? "清空" : value;
     byId("draft").append(term, detail);
@@ -161,6 +172,7 @@ function render(result, message, kind) {
   }
   state = result;
   pick = null;
+  window.onbeforeunload = null;
   byId("settings-page").hidden = false;
   byId("back-to-paper").hidden = !ready();
   const offline = state.state === "unavailable";
@@ -172,9 +184,10 @@ function render(result, message, kind) {
   if (offline) {
     pending = null;
     showDraft();
-    notice(state.message + " 请恢复原资料库连接后重新读取。", "error");
+    notice(state.message, "error");
   } else {
     fill(values());
+    plan.reset(ready() ? state.library_epoch : null);
     showLocation();
     notice(message, kind);
   }
@@ -195,7 +208,7 @@ async function reload(message, kind, startup = false) {
     const result = await request("/bootstrap");
     if (startup && result.state === "ready" && new URLSearchParams(location.search).get("settings") !== "1") {
       byId("settings-page").hidden = true;
-      await openReader(result.issue_days ?? [], topics, request, result.library_epoch, result.settings, result.prepared_day);
+      await openReader(result.issue_days ?? [], topics, request, result.library_epoch, result.settings, result.prepared_day, result.display_path);
     } else {
       render(result, message, kind);
     }
@@ -224,7 +237,7 @@ async function run(progress, action) {
   }
 }
 
-// 预览仅替换表单，不改变当前库。取消或重选时先恢复选择前的输入。
+// 只有确认选择才切库。取消预览时恢复最初的输入。
 function cancelPreview() {
   const { form, advanced, baseline } = pick.before;
   // 超时回读可能已取得另一页的新版本。旧输入必须和旧修订号一起恢复。
@@ -253,7 +266,7 @@ async function recover(error, fields) {
   if (error.status === 403 || (error.status === 503 && !pick)) {
     const forbidden = error.status === 403;
     failClosed(forbidden ? "会话已失效，请重新打开本机页面。" :
-      error.message + " 恢复连接后请重新读取。", forbidden);
+      error.message, forbidden);
     return;
   }
 
@@ -273,13 +286,13 @@ async function recover(error, fields) {
 }
 
 async function choose() {
-  if (!pick && ready() && Object.keys(changes()).length &&
-      !window.confirm("当前库有未保存的修改。继续将暂存输入，取消切换可恢复，切换成功后丢弃。要先保存请点取消。")) return;
+  const modified = Object.keys(changes()).length || "advanced" in plan.changes();
+  if (modified && (pick || ready()) && !window.confirm(pick
+    ? "选择其他资料库会替换尚未保存的设置。取消选择仍会保留输入。继续吗？"
+    : "本库有未保存的修改。切换成功后会丢弃，取消切换可恢复。继续吗？")) return;
   pending = null;
-  if (pick) cancelPreview();
-  showLocation();
   const form = { ...read(), initial_limit: byId("initial_limit").value, append_count: byId("append_count").value };
-  const before = { form, advanced: byId("advanced").open, baseline: state };
+  const before = pick?.before ?? { form, advanced: byId("advanced").open, baseline: state };
   try {
     byId("hint").textContent = "正在等待选择，请先完成或取消已打开的选择窗口。";
     const result = await request("/setup/pick", "POST", { library_epoch: state.library_epoch });
@@ -295,12 +308,15 @@ async function choose() {
     if (!["empty", "existing"].includes(result.result) || !result.pick_id || !settings) {
       throw new Error("无效的目录预览。");
     }
-    fill(settings);
+    // 首次新建时沿用已填写的内容。切库时只显示目标库的值。
+    const keep = !ready() && !existing() && result.result === "empty";
+    if (!keep) {
+      fill(settings);
+      byId("advanced").open = false;
+    }
     pick = { ...result, settings, before };
-    byId("advanced").open = false;
     showLocation();
   } catch (error) {
-    fill(before.form);
     showLocation();
     if (error.code === "picker_busy") return notice("已有选择窗口，请先完成或取消选择。", "error");
     if (!error.status) return notice("未能选择资料库，请重试。", "error");
@@ -328,6 +344,7 @@ async function save() {
     if (!existing()) body.settings = read();
     else if (Object.keys(fields).length) body.changes = fields;
   } else {
+    Object.assign(body, plan.changes());
     body.changes = fields;
     body.field_revisions = Object.fromEntries(
       Object.keys(fields).map(key => [key, state.field_revisions[key]])
@@ -341,12 +358,16 @@ async function save() {
   try {
     const result = await request(path, pick ? "POST" : "PATCH", pending.body);
     if (result?.state !== "ready") throw new Error("未确认保存结果。");
-    const message = pick && ready() ? "已保存并切换资料库。" : "设置已保存。";
+    const first = !ready();
+    const message = first ? "设置已保存。" + (result.issue_days.length ? "可以开始阅读了。" :
+      result.settings.directions.length ? "可以生成第一期了。" : "研究方向已全部关闭，可在日报中指定主题。") :
+      pick ? "已保存并切换资料库。" : "设置已保存。";
     render(result, message, "success");
+    if (first) byId("back-to-paper").textContent = "前往日报 →";
     pending = draft = null;
     showDraft();
   } catch (error) {
-    await recover(error, fields);
+    await recover(error, "advanced" in body ? { ...fields, advanced:body.advanced } : fields);
   }
 }
 
@@ -369,6 +390,7 @@ byId("discard").onclick = () => {
 };
 byId("restore").onclick = () => {
   fill({ ...read(), ...draft.changes });
+  if ("advanced" in draft.changes) plan.fill(draft.changes.advanced, byId("reading_time").value);
   draft = null;
   showDraft();
   edited();

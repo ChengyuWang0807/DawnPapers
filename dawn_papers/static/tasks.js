@@ -104,10 +104,15 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     const counts = [];
     if (Number.isInteger(job?.found)) counts.push("线索 " + job.found + " 条");
     const measured = job?.total > 0 && Number.isInteger(job.checked) && job.checked >= 0 && job.checked <= job.total;
-    if (measured) counts.push("已核验 " + job.checked + " / " + job.total);
-    meter.hidden = !running() || !measured;
-    if (measured) { meter.max = job.total; meter.value = job.checked; }
-    if (!job?.brief_target && Number.isInteger(job?.saved)) counts.push("已" + (job.action === "append" ? "追加 " : "保存 ") + job.saved + " 条");
+    if (measured) counts.push("已检查 " + job.checked + " 条原文");
+    // 核验会分批追加，进度只表示本次已经保存的普通卡。短讯不计入首批目标。
+    const tracked = !job?.brief_target && job?.target > 0 && Number.isInteger(job.saved);
+    meter.hidden = !running() || !tracked;
+    if (tracked) {
+      meter.max = job.target;
+      meter.value = job.saved;
+      counts.unshift((job.action === "append" ? "已追加 " : "已保存 ") + job.saved + " / " + job.target + " 条");
+    }
     if (job?.briefs) counts.push("短讯 " + job.briefs + " 条");
     if (Number.isInteger(job?.pdf_count)) counts.push("PDF " + job.pdf_count + " 份");
     const seconds = Math.floor(((running() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.attempt_started_at || job?.started_at)) / 1000);

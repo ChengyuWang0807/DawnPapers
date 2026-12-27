@@ -15,12 +15,12 @@
   <div id="settings-page" hidden>
   <header><img src="/static/masthead.png" alt="朝闻道日报 · Dawn Papers" width="302" height="110"></header>
   <main>
-    <a id="back-to-paper" href="/" hidden>← 返回日报</a>
     <div class="headline">
       <h1 id="title">设置</h1>
       <img src="/static/sunrise.png" alt="" width="436" height="165">
     </div>
     <div id="notice" role="status" aria-live="polite" tabindex="-1">正在读取设置…</div>
+    <a id="back-to-paper" href="/" hidden>前往日报 →</a>
     <button id="refresh" hidden>重新读取</button>
     <section id="review" hidden>
       <h2>未提交的内容</h2>
@@ -59,8 +59,13 @@
           </section>
           <section>
             <div class="row">
-              <h2><label for="auto_run">每天自动生成日报</label></h2>
-              <input id="auto_run" type="checkbox" role="switch" aria-describedby="schedule-intent">
+              <h2><label for="auto_run">允许本库自动生成日报</label></h2>
+              <input id="auto_run" type="checkbox" role="switch" aria-describedby="schedule-intent schedule-note">
+              <button type="button" id="schedule-help" aria-expanded="false" aria-controls="how-it-works" aria-label="自动生成是怎样工作的">?</button>
+            </div>
+            <div id="how-it-works" hidden>
+              <p>开关仅对当前资料库生效。首次使用还要在本机开启自动生成，Windows 才会定时启动朝闻道。关掉本库开关，仍可手动生成。</p>
+              <p>电脑关机或休眠时不会主动唤醒。启用后会在登录或再次打开朝闻道时检查缺漏。生成需要联网并使用 Codex 额度，完成时间受网络和电脑状态影响。</p>
             </div>
             <div class="schedule">
               <label>希望每天几点看到日报
@@ -70,43 +75,38 @@
               <label><input id="notify" type="checkbox">完成后通知我</label>
             </div>
             <p id="schedule-intent"></p>
-            <p>本版不会主动唤醒电脑，关机或休眠期间不保证出刊。仅当 Windows 计划和本库自动运行都已开启，恢复登录或再次启动时才会检查漏跑。</p>
-            <details id="schedule-panel" hidden>
-              <summary>Windows 计划与高级时间</summary>
-              <p id="schedule-note" role="status"></p>
-              <button type="button" class="link" id="schedule-check">重新读取计划</button>
-              <div id="schedule-controls" hidden>
-                <p id="schedule-scope" hidden></p>
-                <div class="row">
-                  <button type="button" id="install-plan" aria-describedby="schedule-scope">启用 Windows 计划</button>
-                  <button type="button" id="remove-plan" aria-describedby="schedule-scope">取消 Windows 计划</button>
-                </div>
-                <p id="schedule-hint"></p>
-                <details id="plan-advanced">
-                  <summary>自定义前夜、清晨和重试时间</summary>
-                  <p>均为北京时间。单独保存到当前库，启用或更新 Windows 计划后才会同步。</p>
-                  <label><input form="plan-editor" type="checkbox" id="custom-plan"> 使用自定义时间</label>
-                  <fieldset id="plan-fields" hidden></fieldset>
-                  <template id="plan-inputs">
-                    <div class="schedule">
-                      <label>前夜准备<input form="plan-editor" id="evening" type="time" min="18:00" max="23:59" required></label>
-                      <label>清晨更新<input form="plan-editor" id="morning" type="time" min="00:00" max="11:59" required></label>
-                    </div>
-                    <div class="schedule">
-                      <label>重试间隔<input form="plan-editor" id="retry_minutes" type="number" min="1" max="1440" required>分钟</label>
-                      <label>最多重试<input form="plan-editor" id="retries" type="number" min="0" max="96" required>次</label>
-                    </div>
-                  </template>
-                  <p id="plan-message" role="status"></p>
-                  <button type="button" id="save-plan">保存高级时间</button>
-                </details>
+            <div id="schedule-controls" hidden>
+              <div class="row plan-status">
+                <p id="schedule-note" role="status"></p>
+                <button type="button" id="install-plan" hidden>在本机开启</button>
+                <button type="button" id="schedule-check" class="link" hidden>重新检查</button>
               </div>
-            </details>
+              <p id="schedule-hint" hidden></p>
+              <details id="schedule-panel" hidden>
+                <summary>高级设置 <small>准备时间和重试</small></summary>
+                <label><input type="checkbox" id="custom-plan"> 自定义准备时间和重试</label>
+                <fieldset id="plan-fields" disabled hidden>
+                  <div class="schedule">
+                    <label>前夜准备<input id="evening" type="time" min="18:00" max="23:59" required></label>
+                    <label>提前<input id="lead" type="number" min="1" max="1439" required>分钟更新</label>
+                  </div>
+                  <div class="schedule">
+                    <label>重试间隔<input id="retry_minutes" type="number" min="1" max="1440" required>分钟</label>
+                    <label>最多重试<input id="retries" type="number" min="0" max="96" required>次</label>
+                  </div>
+                  <p id="plan-message" role="status"></p>
+                </fieldset>
+                <div id="schedule-scope" hidden>
+                  <p>停止本机自动生成会影响所有资料库。只想暂停当前库，请关闭上面的开关并保存。</p>
+                  <button type="button" id="remove-plan">停止本机自动生成</button>
+                </div>
+              </details>
+            </div>
           </section>
           <section id="personal">
             <h2><label for="research_preference">我的研究偏好</label></h2>
             <textarea id="research_preference" rows="3" aria-describedby="privacy"
-              placeholder="选填，例如关注推理成本，优先看有对照实验和开源代码的工作。"></textarea>
+              placeholder="选填，例如优先看推理成本，少看模型测评，不看语音合成、视频生成。"></textarea>
             <p id="privacy">出刊和追加时，偏好摘要与近期兴趣反馈会交给 Codex 筛选。请勿填写私密信息。清空后保存即可移除偏好，收藏和历史反馈会保留。</p>
           </section>
           <details id="advanced">
@@ -125,7 +125,6 @@
         </footer>
       </fieldset>
     </form>
-    <form id="plan-editor" autocomplete="off"></form>
   </main>
   </div>
   <main id="paper" hidden>
@@ -172,6 +171,7 @@
     <div id="stories"></div>
     <div id="paper-end">
       <button id="generate" class="primary" hidden>生成今日日报</button>
+      <small id="generate-hint">将联网查找资料并使用 Codex 额度。可收起进度，稍后回来查看。</small>
       <form id="append-form" autocomplete="off" hidden>
         <p id="topic-required" hidden>所有方向已关闭。可指定主题生成今天的内容，或在个人设置中开启方向。</p>
         <details id="append-options">
@@ -194,7 +194,7 @@
       <div id="task-body">
         <div id="task-stage" role="status"></div>
         <div id="task-count"></div>
-        <progress id="task-meter" aria-label="核验进度" hidden></progress>
+        <progress id="task-meter" aria-label="本次保存进度" hidden></progress>
         <div id="task-info"></div>
         <div id="task-error" role="alert"></div>
         <div class="task-actions">

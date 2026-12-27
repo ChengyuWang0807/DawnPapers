@@ -27,7 +27,8 @@ def validate(advanced):
 
 def check_morning(prefs, reading_time):
     if prefs is not None and prefs["morning"] >= reading_time:
-        raise SetupError("invalid_input", "清晨更新须早于目标阅读时间，请调整时间或关闭自定义。")
+        raise SetupError("invalid_input", f"该库在 {prefs['morning']} 更新，请选择更晚的阅读时间。"
+                         "也可先保留原阅读时间，进入该库后再调整高级设置。")
 
 
 def preferences(db):
@@ -99,7 +100,7 @@ def describe(manager, settings, prefs, *, actual=None):
     if not svc.official:
         result["status"] = "独立体验环境，系统计划未启用"
     elif actual and not actual.get("ok"):
-        result.update(status=actual["message"], synced=False)
+        result.update(status=actual["message"], synced=False, available=False)
     elif not enabled:
         result["status"] = "Windows 计划尚未启用"
     elif not settings["auto_run"] or not settings["directions"]:

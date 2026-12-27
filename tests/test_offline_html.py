@@ -83,7 +83,7 @@ class OfflineHTMLTests(unittest.TestCase):
     def test_short_news_followup_and_shared_attachment(self):
         brief = dict(self.card, card_id="x", kind="brief", source_id="X", title="更新预告",
                      original_title=None, display_name=None, product="工具甲", publisher="发布方乙",
-                     phase="预告", summary="仅限试用版", event_at=None, evidence_ids=["post"], claims=[])
+                     phase="预告", summary="发帖次日开放，仅限试用版", event_at=None, evidence_ids=["post"], claims=[])
         self.refs["post"] = {"event_id": "e", "source_id": "X", "url": "https://example.org/post",
                              "excerpt": "公开公告", "warning": ""}
         self.issue["cards"].extend([brief, dict(self.card, card_id="new", follow_up_to="demo-a",
@@ -93,6 +93,7 @@ class OfflineHTMLTests(unittest.TestCase):
         page = Page(self.render())
         text = "".join(page.text)
         self.assertLess(text.index("内存占用"), text.index("更新预告"))
+        self.assertIn("请核对原文时区", text)
         self.assertLess(text.index("更新预告"), text.index("有了新的"))
         for token in ["预告", "后续进展", "工具甲", "发布方乙", "收录于 2026.12.20"]:
             self.assertIn(token, text)

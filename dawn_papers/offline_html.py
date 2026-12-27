@@ -121,6 +121,8 @@ def _card(card, number, day, evidence_by_id, summary_paths, previous):
     summary = _annotated(card, "summary", targets)
     detail = _annotated(card, "detail", targets)
     credits = [original] if original and original != name else []
+    if brief and any("次日" in (card.get(k) or "") for k in ("title", "summary", "detail")):
+        credits.append("「次日」指原帖所说的下一天。发帖地与北京可能跨日，请核对原文时区。")
     if card.get("product") and card["product"] not in name:
         credits.append(card["product"])
     for field in ("authors", "institutions", "tags"):
