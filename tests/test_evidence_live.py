@@ -1,0 +1,173 @@
+"""公开核验的离线回归。仅用合成 PDF 和内存响应。"""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+from dawn_papers import evidence
+
+
+def sample_pdf(version="v2", title="Synthetic Study"):
+    """用标准 PDF 文本指令造两页，不借用任何论文文件。"""
+    pages = [
+        [title, "Abstract", "We evaluate a limited artificial benchmark. " * 4, "arXiv:2401.12345" + version],
+        ["Table 1. Main results", "Dataset accuracy baseline 2.5% versus 7.1%. " * 6],
+    ]
+    objects = ["<< /Type /Catalog /Pages 2 0 R >>",
+               "<< /Type /Pages /Count 2 /Kids [4 0 R 6 0 R] >>",
+               "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for lines in pages:
+        commands = "BT /F1 10 Tf 20 750 Td 16 TL\n"
+        for line in lines:
+            commands += "".join(f"({line[i:i+70]}) Tj T*\n" for i in range(0, len(line), 70))
+        commands += "ET\n"
+        objects.extend([
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {len(objects)+2} 0 R >>",
+            f"<< /Length {len(commands)} >>\nstream\n{commands}endstream",
+        ])
+    out = "%PDF-1.5\n"
+    offsets = []
+    for index, value in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{index} 0 obj\n{value}\nendobj\n"
+    start = len(out)
+    out += f"xref\n0 {len(objects)+1}\n0000000000 65535 f \n"
+    out += "".join(f"{off:010} 00000 n \n" for off in offsets)
+    out += f"trailer << /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF"
+    return out.encode()
+
+
+class VerifyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="dp-evidence-")
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        self.paper = dict(material="paper", source_id="arXiv", external_id="2401.12345",
+                          event_id="e1", work_id="w1", original_title="Synthetic Study",
+                          published_at="2024-01-01T00:00:00+00:00", event_at="2024-01-07T00:00:00Z",
+                          url="https://arxiv.org/abs/2401.12345", verification="pending")
+        self.release = dict(material="release", event_id="r1", work_id="w2", version="v2.0",
+                            source_id="GitHub Releases",
+                            url="https://github.com/openai/codex/releases/tag/v2.0",
+                            verification="pending", excerpt="Do not rely on the feed alone")
+        mock = patch.object(evidence.net, "get")
+        self.get = mock.start()
+        self.addCleanup(mock.stop)
+
+    def verify(self, row, cancelled=lambda: False):
+        return evidence.verify(row, self.folder, cancelled=cancelled)
+
+    def test_verified_revision_physical_pages_and_render(self):
+        self.get.side_effect = [
+            b'<meta property="og:url" content="https://arxiv.org/abs/2401.12345v2">'
+            b'<meta name="citation_title" content="Synthetic Study">'
+            b'<strong>[v1]</strong> Tue, 2 Jan 2024 12:30:00 UTC (20 KB)'
+            b'<strong>[v2]</strong> Mon, 8 Jan 2024 01:02:03 UTC',
+            sample_pdf(),
+        ]
+        refs, assets = self.verify(self.paper)
+        self.assertEqual(self.get.call_args.args[0], "https://arxiv.org/pdf/2401.12345v2")
+        self.assertEqual(self.paper["published_at"], "2024-01-02T12:30:00+00:00")
+        self.assertEqual(self.paper["event_at"], "2024-01-08T01:02:03+00:00")
+        self.assertEqual(self.paper["verification"], "verified")
+        self.assertEqual(self.paper["version"], "v2")
+        self.assertEqual([r["page"] for r in refs], [1, 2])
+        self.assertIn("7.1%", refs[1]["excerpt"])
+        self.assertEqual(len(assets), 3)
+        for ref in refs:
+            self.assertEqual((self.folder / assets[ref["asset_id"]]).read_bytes(), sample_pdf())
+            with Image.open(self.folder / assets[ref["preview_id"]]) as image:
+                self.assertEqual(image.format, "PNG")
+                image.verify()
+
+    def test_unknown_revision_date_does_not_fall_back_to_first_publication(self):
+        self.paper.update(version="v2", event_at=None)
+        self.assertEqual(self.verify(self.paper), ([], {}))
+        self.get.assert_not_called()
+
+    def test_blog_headline_and_publication_take_priority_over_share_metadata(self):
+        row = dict(event_id="g1", material="blog", source_id="Google DeepMind",
+                   original_title="Synthetic article", url="https://deepmind.google/blog/example/",
+                   published_at="2024-01-08T01:02:03+00:00")
+        self.get.return_value = (
+            b'<meta property="og:title" content="A different share title">'
+            b'<meta property="article:published_time" content="2024-01-06T12:00:00Z">'
+            b'<meta property="article:modified_time" content="2024-01-08T01:02:03Z">'
+            b'<main><h1>Synthetic article</h1>Original article text for testing.</main>')
+        refs, _ = self.verify(row)
+        self.assertEqual(refs[0]["evidence_id"], "ev-g1-1")
+        self.assertEqual(row["event_at"], "2024-01-06T12:00:00+00:00")
+        self.assertEqual(row["published_at"], row["event_at"])
+        self.assertEqual(row["updated_at"], "2024-01-08T01:02:03+00:00")
+        self.assertEqual(self.verify(dict(row, original_title="Unrelated")), ([], {}))
+
+    def test_invalid_paper_does_not_write(self):
+        self.paper["version"] = "v2"
+        for content in (b"<html>no</html>", b"%PDF-invalid", sample_pdf("v3"),
+                        sample_pdf(title="Different Study")):
+            self.get.return_value = content
+            self.assertEqual(self.verify(self.paper), ([], {}))
+            self.assertEqual(list(self.folder.iterdir()), [])
+            self.assertEqual(self.paper["verification"], "pending")
+
+    def test_cancel_during_staging_removes_only_new_files(self):
+        self.paper["version"] = "v2"
+        self.get.return_value = sample_pdf()
+        self.assertEqual(self.verify(self.paper, lambda: any(self.folder.iterdir())), ([], {}))
+        self.assertEqual(list(self.folder.iterdir()), [])
+        existing = self.folder / "paper.pdf"
+        existing.write_bytes(b"keep")
+        self.assertEqual(self.verify(self.paper), ([], {}))
+        self.assertEqual(existing.read_bytes(), b"keep")
+
+    def test_release_date_and_static_body_only(self):
+        html = (b'<meta property="og:title" content="Release v2.0">'
+                b'released this <relative-time datetime="2024-01-08T12:00:00Z"></relative-time>'
+                b'<div class="markdown-body"><script>fake</script>Improved cache use in long prompts.</div>')
+        self.get.return_value = html.replace(b"released this", b"tagged this")
+        self.assertEqual(self.verify(self.release), ([], {}))
+        self.get.return_value = html
+        refs, assets = self.verify(self.release)
+        self.assertFalse(assets)
+        self.assertEqual(self.release["event_at"], "2024-01-08T12:00:00+00:00")
+        self.assertEqual(refs[0]["excerpt"], "Improved cache use in long prompts.")
+        self.assertEqual(self.verify(self.release)[0], refs)
+
+    def test_untrusted_address_and_cancellation_do_not_fetch(self):
+        self.assertEqual(self.verify(self.release, lambda: True), ([], {}))
+        self.release["url"] = "https://github.com.invalid/openai/codex/releases/tag/v2.0"
+        self.assertEqual(self.verify(self.release), ([], {}))
+        self.get.assert_not_called()
+
+    def test_original_post_required_for_product_phase(self):
+        row = dict(material="product", kind="brief", source_id="X", event_id="p1",
+                   external_id="1900000000000000001", verification="pending",
+                   url="https://x.com/thsottiaux/status/1900000000000000001", excerpt="already reset")
+        self.get.side_effect = TimeoutError
+        self.assertEqual(self.verify(row), ([], {}))
+        self.assertEqual(row["verification"], "pending")
+        self.get.side_effect = None
+        self.get.return_value = json.dumps({
+            "url": row["url"], "author_url": "https://x.com/thsottiaux",
+            "html": '<p>We will reset Codex usage tomorrow.</p><a href="' + row["url"] + '">date</a>',
+        }).encode()
+        refs, _ = self.verify(row)
+        self.assertEqual(row["phase"], "预告")
+        self.assertEqual(row["verification"], "verified")
+        self.assertTrue(row["event_at"])
+        self.assertNotIn("already reset", refs[0]["excerpt"])
+
+    def test_model_requires_matching_revision_and_public_card(self):
+        row = dict(event_id="m1", material="model", source_id="Hugging Face", version="0"*40,
+                   external_id="test/demo", url="https://huggingface.co/test/demo",
+                   updated_at="2024-01-08T12:00:00Z")
+        self.get.return_value = b"---\nlicense: test\n---\n# This is a small synthetic demonstration model."
+        refs, _ = self.verify(row)
+        self.assertIn(row["version"], self.get.call_args.args[0])
+        self.assertIn(row["version"], refs[0]["url"])
+        self.assertEqual(row["event_at"], row["updated_at"])

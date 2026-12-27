@@ -1,0 +1,319 @@
+"""已入围候选的原文复核。单次只处理一篇论文，不解析网页脚本。"""
+
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
+from http.client import HTTPException
+import io
+import json
+from math import isfinite
+from pathlib import Path
+import re
+from threading import Lock
+import unicodedata
+from urllib.parse import urlencode, urlsplit
+
+from . import _feeds as feeds
+from . import _public as net
+
+
+_pdf_lock = Lock()  # PDFium 不支持并发调用。
+_PDF_LIMIT = 48 * 1024 * 1024
+
+
+def _normal(text):
+    return "".join(x for x in unicodedata.normalize("NFKC", text).casefold() if x.isalnum())
+
+
+def _paper_version(candidate, cancelled):
+    key = candidate["external_id"]
+    url = candidate["url"]
+    match = re.fullmatch(r"https://arxiv\.org/abs/" + feeds.ARXIV, url)
+    if not match or match[1] != key or candidate["source_id"] != "arXiv":
+        raise ValueError("论文编号与链接不一致")
+    version = candidate.get("version") or match[2]
+    dates = {}
+    if version:
+        if not re.fullmatch(r"v[1-9]\d*", version) or match[2] and match[2] != version:
+            raise ValueError("论文版本与链接不一致")
+    else:
+        # 聚合日榜不声明修订号，先从论文页锁定版本再下载，不能默认 v1。
+        html = net.get(url, cancelled).decode()
+        meta = net.Text(html).meta
+        actual = re.fullmatch(r"https://arxiv\.org/abs/" + feeds.ARXIV, meta.get("og:url", ""))
+        if (not actual or actual[1] != key or not actual[2] or
+                _normal(meta.get("citation_title", "")) != _normal(candidate["original_title"])):
+            raise ValueError("未能核对论文题名或版本")
+        version = actual[2]
+        history = dict(re.findall(r"\[(v\d+)\]</strong>\s*([^<()]+? UTC)", html))
+        if version in history:
+            dates["event_at"] = feeds.stamp(history[version])
+        if "v1" in history:
+            dates["published_at"] = feeds.stamp(history["v1"])
+    dates.setdefault("event_at", candidate.get("event_at") or candidate.get("updated_at"))
+    if version == "v1":
+        dates["event_at"] = dates["event_at"] or dates.get("published_at") or candidate.get("published_at")
+    if not dates["event_at"]:
+        raise ValueError("缺少该修订的原始时间")
+    return key + version, version, dates
+
+
+def _text(doc, index):
+    with closing(doc[index]) as page, closing(page.get_textpage()) as text:
+        return net.clean(text.get_text_bounded(), 18000)
+
+
+def _preview(doc, index):
+    with closing(doc[index]) as page:
+        width, height = page.get_size()
+        if not all(isfinite(x) and 1 < x <= 20000 for x in (width, height)):
+            raise ValueError("证据页尺寸异常")
+        with closing(page.render(scale=min(3.0, 1800 / max(width, height)))) as bitmap:
+            with bitmap.to_pil() as image, io.BytesIO() as buf:
+                image.save(buf, format="PNG")
+                return buf.getvalue()
+
+
+def _pages(data, identifier, title, cancelled):
+    import pypdfium2 as pdfium
+
+    if not data.startswith(b"%PDF-"):
+        raise ValueError("原件不是 PDF")
+    with _pdf_lock, pdfium.PdfDocument(data) as doc:
+        net.check(cancelled)
+        if not len(doc):
+            raise ValueError("空白论文")
+        first = _text(doc, 0)
+        marker = re.search(r"arXiv\s*:\s*" + feeds.ARXIV + r"\b", first, re.I)
+        if not marker or marker[1] + (marker[2] or "") != identifier:
+            raise ValueError("PDF 未标明对应论文及版本")
+        name = _normal(title)
+        if (not name or name not in _normal(first[:2400])) and (
+                not name or name != _normal(doc.get_metadata_dict().get("Title", ""))):
+            raise ValueError("PDF 题名不一致")
+        if len(first) < 160:
+            raise ValueError("论文首页没有可用文字")
+        abstract = re.split(r"\babstract\b\s*[:.—-]?", first, maxsplit=1, flags=re.I)[-1].strip()
+        chosen = [(0, (abstract if len(abstract) >= 120 else first)[:1400])]
+        # 首页交代任务与结论。另找含条件及具体数字的实验或结果页，避开参考文献。
+        best = (0, 0, "")
+        for index in range(1, min(len(doc), 24)):
+            net.check(cancelled)
+            text = _text(doc, index)
+            if re.search(r"\b(?:references|bibliography)\b", text[:160], re.I):
+                break
+            if len(text) < 200:
+                continue
+            hit = re.search(r"\b(?:table\s+\d+|main results|experimental setup|evaluation results)\b",
+                            text, re.I)
+            if not hit:
+                continue
+            start = max(0, hit.start() - 100)
+            snippet = text[start:start + 1450]
+            score = len(re.findall(r"\b\d+(?:\.\d+%?|%)", snippet)) + 2 * len(
+                re.findall(r"\b(?:dataset|benchmark|accuracy|baseline|training|inference)\b", snippet, re.I))
+            if score > best[0]:
+                best = (score, index, snippet)
+        if best[0] >= 3:
+            chosen.append(best[1:])
+        for index, excerpt in chosen:
+            net.check(cancelled)
+            yield index + 1, excerpt, _preview(doc, index)
+
+
+def _paper(candidate, folder, prefix, cancelled):
+    identifier, version, dates = _paper_version(candidate, cancelled)
+    data = net.get("https://arxiv.org/pdf/" + identifier, cancelled, limit=_PDF_LIMIT, timeout=40)
+    url = "https://arxiv.org/abs/" + identifier
+    assets, refs = {}, []
+    files = {"paper.pdf": data}
+    for page, text, png in _pages(data, identifier, candidate["original_title"], cancelled):
+        preview = f"img-{prefix}-{page}"
+        name = f"page-{page}.png"
+        files[name] = png
+        assets[preview] = name
+        refs.append(dict(evidence_id=f"ev-{prefix}-{len(refs)+1}", event_id=candidate["event_id"],
+                         source_id="arXiv", version=version, url=url, excerpt=text,
+                         asset_id="pdf-" + prefix, preview_id=preview, page=page))
+    if not refs:
+        raise ValueError("没有可核对的物理页")
+    assets["pdf-" + prefix] = "paper.pdf"
+    created = []
+    try:
+        if folder.resolve(strict=True) != folder.absolute() or any(folder.iterdir()):
+            raise ValueError("需要独立空目录")
+        for name, payload in files.items():
+            net.check(cancelled)
+            path = folder / name
+            with path.open("xb") as f:
+                created.append(path)
+                f.write(payload)
+        net.check(cancelled)
+    except Exception:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+    return refs, assets, dates
+
+
+def _post(candidate, cancelled):
+    """索引只用于发现。公开嵌入原文不可读时，不沿用聚合站文案。"""
+    url = candidate["url"]
+    match = re.fullmatch(r"https://x\.com/(\w+)/status/(\d+)", url)
+    if (not match or match[2] != candidate["external_id"] or
+            match[1].lower() not in {"thsottiaux", "openai", "claudedevs", "claudeai",
+                                     "_mohansolo", "kevinhou22", "antigravity"}):
+        raise ValueError("非监测账号")
+    data = json.loads(net.get("https://publish.x.com/oembed?" +
+                              urlencode({"url": url, "omit_script": "true"}), cancelled))
+    if not re.fullmatch(r"https://(?:twitter|x)\.com/" + match[1], data["author_url"], re.I):
+        raise ValueError("发布者不一致")
+    body = data["html"]
+    if (data.get("url") != url or f"/status/{match[2]}" not in body
+            or not 17 <= len(match[2]) <= 19):
+        raise ValueError("原帖不一致")
+    text = net.Text(body, lambda t, a: t == "p").text()
+    # 只认原帖明确陈述的动作。预告到点不能自动转为兑现。
+    if re.search(r"\b(?:might|maybe|rumor|joke|hopefully)\b|\?", text, re.I):
+        raise ValueError("公告含义待核")
+    if re.search(r"\b(?:will|tomorrow|going to)\b.{0,70}\breset", text, re.I):
+        phase = "预告"
+    elif re.search(r"\b(?:issued|granted|given)\b.{0,50}\b(?:banked reset|reset credit)", text, re.I):
+        phase = "已发券"
+    elif re.search(r"\b(?:we(?:'ve| have)?|just|has been|have been)\s+(?:just )?reset\b", text, re.I):
+        phase = "兑现"
+    elif re.search(r"\breset\b.{0,45}\b(?:done now|completed|is live)\b", text, re.I):
+        phase = "兑现"
+    else:
+        raise ValueError("缺少明确的公告原文")
+    # 仅从已核实的原帖编号还原发帖时刻，不据此推断额度生效或个人到账。
+    published = datetime.fromtimestamp(((int(match[2]) >> 22) + 1288834974657) / 1000,
+                                       timezone.utc).isoformat()
+    return text, dict(phase=phase, original_title=text[:160], publisher=data.get("author_name") or match[1],
+                      event_at=published, published_at=published)
+
+
+def _web(candidate, cancelled):
+    url, material, source = candidate["url"], candidate["material"], candidate["source_id"]
+    if not net.trusted(url):
+        raise ValueError("公开地址不受支持")
+    host = urlsplit(url).netloc
+    path = urlsplit(url).path
+    version = candidate.get("version")
+    changes = {}
+    if material == "release" and source == "GitHub Releases":
+        repo, sep, tag = path.lstrip("/").partition("/releases/tag/")
+        if (host != "github.com" or repo not in feeds.REPOS or not sep or tag != version
+                or not re.fullmatch(r"[\w.+-]+", tag)):
+            raise ValueError("版本链接不匹配")
+        html = net.get(url, cancelled).decode()
+        page = net.Text(html, lambda t, a: "markdown-body" in (a.get("class") or "").split())
+        match = re.search(r'released this\s*<relative-time[^>]*datetime="([^"]+)"', html)
+        if not match or tag not in page.meta.get("og:title", ""):
+            raise ValueError("未确认发布页或仅有标签")
+        dt = feeds.stamp(match[1])
+        changes.update(event_at=dt, published_at=dt)
+        text = page.text()
+        if re.search(r"(?i)(?:^|[._-]|\d)(?:alpha|beta|rc|preview)(?:[.-]?\d*)\b", tag):
+            changes["tags"] = ["预发布"]
+            text = "预发布版本 " + tag + "。 " + text
+    elif material == "blog" and feeds.BLOGS.get(host) == source:
+        if not path.startswith(("/index/", "/blog/", "/research/")):
+            raise ValueError("博客路径异常")
+        html = net.get(url, cancelled).decode()
+        page = net.Text(html, lambda t, a: t in ("article", "main"))
+        title = _normal(candidate["original_title"])
+        if not title or (title not in _normal(page.meta.get("og:title", "")) and
+                         title != _normal(net.Text(html, lambda t, a: t == "h1").text())):
+            raise ValueError("官方题名不匹配")
+        # DeepMind 的 RSS pubDate 有时对应最后修订时间。
+        published = feeds.stamp(page.meta.get("article:published_time")) or candidate.get("published_at")
+        if published:
+            changes.update(event_at=published, published_at=published)
+        modified = feeds.stamp(page.meta.get("article:modified_time"))
+        if modified:
+            changes["updated_at"] = modified
+        text = page.text()
+    elif material == "model" and source == "Hugging Face":
+        name = candidate["external_id"]
+        if (not re.fullmatch(feeds.REPO, name) or url != "https://huggingface.co/" + name
+                or not re.fullmatch("[0-9a-f]{40}", version or "")):
+            raise ValueError("缺少公开模型版本")
+        raw = net.get(url + "/raw/" + version + "/README.md", cancelled, limit=700000).decode()
+        raw = re.sub(r"\A---\s*\n.*?\n---\s*\n", "", raw, flags=re.S)
+        if raw.lstrip().lower().startswith(("<!doctype", "<html")):
+            raise ValueError("模型卡无效")
+        text = net.Text(raw).text()
+        url += "/blob/" + version + "/README.md"
+        changes["event_at"] = candidate.get("updated_at") or candidate.get("published_at")
+    elif material == "project" and source == "GitHub":
+        if host != "github.com" or not re.fullmatch("/" + feeds.REPO, path):
+            raise ValueError("仓库路径异常")
+        page = net.Text(net.get(url, cancelled).decode(), lambda t, a: t == "article")
+        if path[1:].lower() not in page.meta.get("og:title", "").lower():
+            raise ValueError("仓库名称不匹配")
+        text = page.text()
+    elif material == "product" and source in ("OpenAI Status", "Claude Status"):
+        domain = "status.openai.com" if source == "OpenAI Status" else "status.claude.com"
+        if host != domain or path != "/incidents/" + candidate["external_id"]:
+            raise ValueError("状态页地址不匹配")
+        page = net.Text(net.get(url, cancelled).decode(), lambda t, a: t == "body")
+        heading = candidate["original_title"]
+        text = page.text(6000)
+        pos = text.find(heading)
+        if pos < 0 or heading not in page.meta.get("og:title", ""):
+            raise ValueError("状态页事件不匹配")
+        text = text[pos:pos + 1250]
+        changes.update(phase="已恢复" if re.search(r"\bResolved\b", text[:250]) else "已确认",
+                       event_at=candidate.get("updated_at") or candidate.get("event_at") or
+                       candidate.get("published_at"))
+    elif material == "product" and source == "X":
+        text, changes = _post(candidate, cancelled)
+    elif material == "product" and source == "官方帮助中心" and host in (
+            "help.openai.com", "support.claude.com") and "/articles/" in path:
+        html = net.get(url, cancelled).decode()
+        page = net.Text(html, lambda t, a: t in ("main", "article"))
+        title = page.meta.get("og:title", "").split("|")[0].strip()
+        text = page.text()
+        if not title or title not in text:
+            raise ValueError("帮助页缺少正文")
+        # 只用官方页面修订时间。索引日期和正文中的相对时间都不能证明已重置。
+        modified = page.meta.get("article:modified_time")
+        match = re.search(r'"updatedAt",(\d{10}(?:\.\d+)?),"fetchedAt"', html.replace('\\"', '"'))
+        if modified:
+            changes["event_at"] = feeds.stamp(modified)
+        elif match:
+            changes["event_at"] = datetime.fromtimestamp(float(match[1]), timezone.utc).isoformat()
+        changes.update(phase="规则更新", original_title=title,
+                       publisher="OpenAI" if host == "help.openai.com" else "Anthropic")
+    else:
+        raise ValueError("没有可核验的原始发布页")
+    if material == "product" and not (changes.get("event_at") and changes.get("phase")):
+        raise ValueError("缺少原始公告时间或阶段")
+    if len(text) < 24:
+        raise ValueError("原文内容不足")
+    return url, text, changes
+
+
+def verify(candidate, folder, *, cancelled):
+    """只给通过核验的候选补原文信息。不能访问或无法匹配时保留为线索。"""
+    if cancelled():
+        return [], {}
+    event = candidate["event_id"]
+    prefix = event if re.fullmatch(r"[\w.-]{1,90}", event, re.ASCII) else hashlib.sha256(
+        event.encode()).hexdigest()[:24]
+    try:
+        if candidate["material"] == "paper":
+            refs, assets, dates = _paper(candidate, Path(folder), prefix, cancelled)
+            candidate.update(dates, version=refs[0]["version"], url=refs[0]["url"], verification="verified")
+            return refs, assets
+        url, text, changes = _web(candidate, cancelled)
+        net.check(cancelled)
+        ref = dict(evidence_id=f"ev-{prefix}-1", event_id=event, source_id=candidate["source_id"],
+                   url=url, excerpt=text)
+        if candidate.get("version"):
+            ref["version"] = candidate["version"]
+        candidate.update(changes, verification="verified", excerpt=text)
+        return [ref], {}
+    except (OSError, HTTPException, KeyError, TypeError, ValueError, RuntimeError, OverflowError):
+        return [], {}
