@@ -13,6 +13,7 @@ _BASE = """只做中文科技日报编辑。仅按给定格式返回 JSON，不�
 
 _SELECT = """按技术增量、相关性、可信度、时效、认可与热度综合选稿。偏好优先于反馈，明确不看按主要贡献排除。
 仅选输入的 event_id，按优先级排列，逐项用不超过60字中文说明理由和主方向。临时主题只选相符内容，主方向可跨关闭方向。无临时主题时主方向限 directions。
+主方向按作品主要贡献判断，候选上的标签仅供参考。例：用大模型控制真实机器人通常属于具身智能。
 原文与口碑分开看。不同来源的 heat 不可直接比较。兼顾论文、工程、博客、模型，优先有明确技术变化的原作，避免多条相似量化副本、纯例行补丁。
 优先复用合格完整卡，普通卡最多 target 条，brief 单独最多 3 条，只选相对于 day 仍有行动价值的预告或更新。
 相同事件不重复。普通候补最多两条。普通卡足够时 queries 必须为空数组；不足时拟至多三组互补的公开技术检索词，不含偏好原句、网址、
@@ -271,7 +272,14 @@ def write_cards(candidates, context, *, progress, cancelled, runner=None) -> dic
     if pending:
         progress(f"正在依据原文撰写 {len(pending)} 张卡片")
         try:
-            raw, result["usage"] = _call(runner, _WRITE, check.WRITE,
+            instruction = _WRITE
+            if context.get("retry"):
+                instruction += ("\n本次为重试。只保留最有代表性的原始数值，尽量只在详述中出现一次。"
+                                "遇到复杂单位或缺少明确对照时，改为有证据的定性描述。")
+                enabled = [d for d in DIRECTIONS if d in context.get("directions", ())]
+                if enabled and not context.get("topic"):
+                    instruction += ("若主方向明显误分，按研究贡献纠正。可选方向为" + "、".join(enabled) + "。")
+            raw, result["usage"] = _call(runner, instruction, check.WRITE,
                                          {"candidates": pending}, cancelled)
             check.require(set(raw) == {"cards"} and isinstance(raw["cards"], list))
             seen = set()

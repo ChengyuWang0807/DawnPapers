@@ -211,6 +211,26 @@ class PipelineTests(TempLibrary):
         for card in self.issue()["cards"]:
             self.assertNotIn(card["event_ids"][0], rejected)
 
+    def test_interrupted_verification_keeps_next_batch_without_reselection(self):
+        calls = []
+        def interrupt(row, folder, **options):
+            calls.append(row["event_id"])
+            if len(calls) == 4:
+                raise jobs.Stopped
+            return verify(row, folder)
+        self.verify.side_effect = interrupt
+        partial = self.generate(batch(13, material="paper"))
+        self.assertEqual((partial["status"], partial["saved"]), ("cancelled", 3))
+        self.fetcher.reset_mock()
+        self.model.reset_mock()
+        self.verify.side_effect = verify
+        finished = self.control(partial["job_id"])
+        self.assertEqual((finished["status"], finished["saved"]), ("done", 10))
+        self.fetcher.assert_not_called()
+        self.assertTrue(all("target" not in json.loads(call.args[0].splitlines()[-1])
+                            for call in self.model.call_args_list))
+        self.assertEqual(len(self.issue()["cards"]), 10)
+
     def test_settings_change_on_retry_filters_previous_choices(self):
         def interrupted(prompt, schema, **kw):
             if "target" in json.loads(prompt.splitlines()[-1]):
@@ -263,6 +283,16 @@ class PipelineTests(TempLibrary):
         self.assertEqual(len(self.issue()["cards"]), 11)
         self.assertEqual(self.issue()["cards"][-1]["kind"], "brief")
         self.assertEqual(self.manager.bootstrap()["settings"]["directions"], [])
+
+    def test_resetting_original_passes_the_same_topic_filter_as_discovery(self):
+        self.generate(batch(10))
+        self.save(directions=[])
+        row = dict(batch(1, "预告", "product", "brief")[0], source_id="X", product="Antigravity",
+                   publisher="_mohansolo", original_title="Resetting Gemini quota for everyone!",
+                   external_id="1900000000000000000", url="https://x.com/_mohansolo/status/1900000000000000000")
+        self.fetcher.return_value = ([row], [report()])
+        result = self.append(topic="Antigravity 额度重置")
+        self.assertEqual((result["saved"], result["briefs"]), (0, 1))
 
     def test_no_reset_leads_never_falls_back_to_unrelated_search_or_model(self):
         self.generate(batch(10))

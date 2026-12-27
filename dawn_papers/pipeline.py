@@ -132,7 +132,8 @@ class Editor:
             if self.reset:
                 # 先严格核对产品范围，避免英文原帖因中文主题词而掉出候选。
                 self.pool = [i for i in self.pool if i["kind"] == "brief" and collect.reset_match(i, self.reset)]
-                terms.extend(["reset", "重置", "额度刷新", "配额刷新"])
+                # 范围已经按产品和重置语义筛过，避免同一英文词形在粗排时再次漏选。
+                terms.extend(["reset", "resets", "resetting", "重置", "额度刷新", "配额刷新"])
             if paper_only:
                 self.pool = [row for row in self.pool if row["material"] == "paper"]
             self.cursors = snap["cursors"]
@@ -212,6 +213,10 @@ class Editor:
                     item, refs, assets = artifacts.verified_ids(item, refs, assets)
                     if row["event_id"] != item["event_id"]:
                         publication.forget_pending(db, self.day, row["event_id"])
+                        # 正式版本可能变更事件编号，和候选缓存一起提交新的续写编号。
+                        for queued in task.job.get("resume_items", []):
+                            if queued[0] == row["event_id"]:
+                                queued[0] = item["event_id"]
                     if item["event_id"] in self.used or _older(item, self.previous_times):
                         return None
                     if item["kind"] == "regular":
@@ -306,6 +311,10 @@ class Editor:
     def compose(self, items):
         task = self.task
         pending = list(items)
+
+        def remaining_ids(rows):
+            return [[i["event_id"], i["direction"]] for i in rows]
+
         while pending:
             batch = []
             need = task.remaining
@@ -324,21 +333,25 @@ class Editor:
                     batch.append(item)
                     need -= 1
             if not batch:
+                if task.job.get("resume_items"):
+                    task.update(resume_items=[])
                 break
             checked = []
-            task.update(stage="核验原文", message="", total=task.job["total"] + sum(
-                not artifacts.reusable(self.directory, i) for i in batch))
+            new_checks = sum(not artifacts.reusable(self.directory, i) for i in batch)
+            task.update(stage="核验原文", message="", resume_items=remaining_ids(batch + pending),
+                        total=task.job["total"] + new_checks)
             for item in batch:
                 self.attempted.add(item["event_id"])
                 verified = self.verify(item)
                 if verified:
                     checked.append(verified)
             if not checked:
+                task.update(resume_items=remaining_ids(pending))
                 continue
             # 只记录待写的编号与方向。正文、偏好和模型输入不复制到进度里。
-            todo = [[i["event_id"], i["direction"]] for i in checked + pending]
-            task.update(stage="根据原文写卡", message="", resume_items=todo)
-            results = ai.write_cards(checked, dict(self.context, target=len(checked)),
+            task.update(stage="根据原文写卡", message="", resume_items=remaining_ids(checked + pending))
+            writing = dict(self.context, target=len(checked), retry=task.job["attempt"] > 1)
+            results = ai.write_cards(checked, writing,
                                      progress=task.progress, cancelled=task.cancelled)
             _record(task, results)
             cards = {c["event_ids"][0]: c for c in results["cards"] if c.get("event_ids")}
@@ -351,7 +364,7 @@ class Editor:
             if interrupted:
                 self.model_failed = True
                 break
-            task.update(resume_items=[])
+            task.update(resume_items=remaining_ids(pending))
 
     def candidates(self):
         self.context["target"] = self.task.remaining

@@ -26,7 +26,7 @@ _TOPICS = {
                "上下文|context", "知识图谱|knowledge graph", "记忆检索|memory retrieval", "上下文压缩|context compression"],
     "多模态": ["视频生成|video generation|text-to-video", "语音合成|text-to-speech|tts|speech synthesis",
             "多模态|multimodal|vlm", "语音|speech|audio", "视觉|vision|image|video|视频"],
-    "具身智能": ["具身|embodied|vla", "机器人|robot|robotics|robotic", "空间智能|spatial reasoning",
+    "具身智能": ["具身|embodied|vla", "机器人|robot|robots|robotics|robotic|bimanual|dexterous hands", "空间智能|spatial reasoning",
              "世界模型|world model"],
     "AI 产品": ["订阅|subscription", "服务中断|outage", "用量重置|额度重置|usage reset"],
 }

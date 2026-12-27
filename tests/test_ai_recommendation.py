@@ -46,6 +46,11 @@ class RankTests(unittest.TestCase):
         self.assertIn("harness", ranked[0]["tags"])
         self.assertEqual(rows, before)
 
+    def test_robot_control_title_beats_reasoning_setting_in_abstract(self):
+        item = candidate("dex", "Can Frontier Models Control Two Dexterous Hands?",
+                         excerpt="We compare high reasoning settings.")
+        self.assertEqual(ai.rank([item], context())[0]["direction"], "具身智能")
+
     def test_preference_overrides_feedback_and_favorite_is_neutral(self):
         rows = [candidate("a"), candidate("b", "KV Cache quantization")]
         feedback = [dict(title="KV Cache quantization", favorite=True)]
