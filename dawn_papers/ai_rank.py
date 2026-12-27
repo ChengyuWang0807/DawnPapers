@@ -12,16 +12,18 @@ from .store import DEFAULTS
 DIRECTIONS = tuple(DEFAULTS["directions"])
 # 同一行的别名用于中英文匹配；主方向优先取采集方明确标出的技术贡献。
 _TOPICS = {
-    "模型架构": ["MoE|mixture of experts|混合专家", "attention|注意力", "架构|architecture|transformer|ssm"],
+    "模型架构": ["MoE|mixture of experts|混合专家", "attention|注意力", "架构|architecture|transformer",
+             "状态空间模型|state space model|state space models|state-space model|state-space models|ssm"],
     "模型训练": ["强化学习|reinforcement learning|rlhf|rl", "预训练|pretrain", "后训练|post-training",
-             "合成数据|synthetic data", "蒸馏|distillation", "训练|training|finetuning|fine-tuning"],
+             "自博弈|self-play|self play", "合成数据|synthetic data", "教师模型|teacher model|teacher models",
+             "蒸馏|distillation", "训练|training|finetuning|fine-tuning"],
     "模型推理": ["推理时扩展|test-time scaling", "推理|reasoning", "生成式推荐|generative recommendation", "反思|reflection", "验证器|verifier"],
-    "AI Infra": ["推理加速|推理效率|推理成本|inference efficiency|inference cost|serving|vllm",
+    "AI Infra": ["推理加速|推理效率|inference efficiency|serving|vllm", "推理成本|inference cost|inference costs",
                  "kv cache|kv缓存|kv-cache", "量化|quantization", "显存|gpu memory|vram", "cuda|gpu|吞吐|throughput"],
     "Agent": ["智能体|agent|agents|agentic", "harness|脚手架", "工具调用|tool use|tool calling|mcp",
               "代码生成|coding|code generation", "多智能体|multi-agent"],
     "上下文工程": ["检索增强|rag|retrieval augmented", "长期记忆|long-term memory|memory",
-               "上下文|context", "知识图谱|knowledge graph"],
+               "上下文|context", "知识图谱|knowledge graph", "记忆检索|memory retrieval", "上下文压缩|context compression"],
     "多模态": ["视频生成|video generation|text-to-video", "语音合成|text-to-speech|tts|speech synthesis",
             "多模态|multimodal|vlm", "语音|speech|audio", "视觉|vision|image|video|视频"],
     "具身智能": ["具身|embodied|vla", "机器人|robot|robotics|robotic", "空间智能|spatial reasoning",
@@ -54,8 +56,11 @@ def _contains(text, term):
 
 
 def _topics(text):
+    # 推理服务的成本和性能，不能仅因包含“推理”二字而命中模型解题能力。
+    reasoning = re.search(r"推理(?!加速|效率|成本|延迟)|\breasoning\b", text)
     return [(direction, aliases.split("|")[0]) for direction, groups in _TOPICS.items()
-            for aliases in groups if any(_contains(text, word) for word in aliases.lower().split("|"))]
+            for aliases in groups if (reasoning or not aliases.startswith("推理|"))
+            if any(_contains(text, word) for word in aliases.lower().split("|"))]
 
 
 def _terms(text):
@@ -68,10 +73,30 @@ def _terms(text):
     return words - {"the", "of", "on", "to", "for", "and", "in", "with", "from", "an", "ai", "model"}
 
 
+_AI_FOR_AI = re.compile(
+    r"ai\s*(?:训练|for)\s*ai|模型训练模型|教师模型.{0,24}(?:出题|打分|生成|蒸馏)|"
+    r"模型(?:自动|自主)?设计(?:模型|注意力|网络|架构)|"
+    r"\bteacher models?\b.{0,50}\b(?:distillation|grading|generate)\b"
+)
+
+
+_SPOOF = re.compile(r"语音鉴伪|语音伪造检测|声音鉴伪|speech (?:spoofing detection|anti-spoofing)")
+
+
+def _focus(title):
+    focus = re.sub(r"以.+?(?:为例|验证|评估|测试)|(?:using|evaluated on) .*$", "", title)
+    # 鉴伪任务的检测对象不代表作者在改进语音合成。
+    if _SPOOF.search(focus):
+        focus = re.sub(r"语音合成|speech synthesis|text-to-speech|\btts\b", "语音", focus)
+    return focus
+
+
 def _matches(phrase, text, labels):
     phrase = norm(phrase)
     if not phrase:
         return False
+    if re.fullmatch(r"ai\s*(?:训练|for)\s*ai|模型训练模型", phrase):
+        return "ai for ai" in text
     if _contains(text, phrase):
         return True
     concepts = {label for _, label in _topics(phrase)}
@@ -98,7 +123,8 @@ def _preferences(value):
         if phrase in ("，", ",", "。", "；", ";", "\n"):
             mode = "like"
             continue
-        match = re.match(r"\s*(不看|不要推荐|排除|少看|尽量少看|少推荐|优先看|关注|喜欢)?\s*(.*)", phrase)
+        match = re.match(r"\s*(?:近期|最近|目前|当前)?(?:重点)?"
+                         r"(不看|不要推荐|排除|少看|尽量少看|少推荐|优先看|关注|喜欢|看)?\s*(.*)", phrase)
         prefix, phrase = match.groups()
         if prefix:
             if prefix in ("不看", "不要推荐", "排除"):
@@ -157,13 +183,17 @@ def rank(candidates, context):
             continue
         tags = [t.strip() for t in item.get("tags") or [] if isinstance(t, str) and t.strip()
                 and source_text(t) == t]
-        main = _topics(title)
+        focus = _focus(title)
+        contributions = _topics(focus)
+        main = contributions if focus == title else _topics(title)
+        if _AI_FOR_AI.search(focus) and "AI for AI" not in tags:
+            tags.insert(0, "AI for AI")
         hints = _topics(norm(" ".join(tags)) + " " + excerpt)
         direction = item.get("direction")
         if brief or item.get("material") == "product":
             direction = "AI 产品"
         elif direction not in DIRECTIONS:
-            votes = Counter(d for d, _ in main * 3 + hints)
+            votes = Counter(d for d, _ in (contributions or main) * 3 + hints)
             direction = votes.most_common(1)[0][0] if votes else (
                 "模型架构" if item.get("material") == "model" else "AI Infra")
         if not topic and direction not in enabled:
@@ -174,10 +204,10 @@ def rank(candidates, context):
         if topics and not any(_matches(term, text, labels) for term in topics):
             continue
         # 排除只查主要贡献，不因举例、数据集或对照项过滤全文。
-        focus = re.sub(r"以.+?(?:为例|验证|评估|测试)|(?:using|evaluated on) .*$", "", title)
-        contributions = main if focus == title else _topics(focus)
         primary = {label for d, label in contributions + _topics(norm(" ".join(tags))) if d == direction}
-        focus += " " + norm(direction)
+        if _SPOOF.search(focus):
+            primary.discard("语音合成")
+        focus += " " + norm(direction) + (" ai for ai" if "AI for AI" in tags else "")
         if any(_matches(term, focus, primary) for term in prefs["exclude"]):
             continue
         tagged = list(dict.fromkeys(tags + [label for _, label in contributions]))[:8]

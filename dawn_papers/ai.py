@@ -58,12 +58,14 @@ def _for_model(item):
 def _preference_summary(value):
     """模型仅接收去除明显私密片段后的主题，排除项和轻微降权项分开。"""
     import re
-    buckets = _preferences(check.clean(value, 1000))
+    # 在拆分顿号、逗号列举的主题前去掉整句私人说明，避免后几个代号漏进提示。
+    private = re.compile(r"内部|私密|私有|私人|机密|账号|账户|姓名|手机|个人资料|勿外发|不要外发|"
+                         r"勿外传|保密|\bprivate\b|\bconfidential\b", re.I)
+    clauses = re.split(r"[。；;！？!?\n]", check.clean(value, 1000))
+    buckets = _preferences("。".join(s for s in clauses if not private.search(s)))
     summary = []
     for key, title in (("exclude", "不看"), ("less", "少看"), ("like", "偏重")):
-        phrases = [s.strip()[:64] for s in buckets[key]
-                   if not re.search(r"内部|私密|机密|账号|账户|姓名|手机|个人资料|不要外发|保密|"
-                                    r"(?i:\bprivate\b|\bconfidential\b)", s)]
+        phrases = [s.strip()[:64] for s in buckets[key]]
         if phrases:
             summary.append(title + " " + "、".join(phrases[:5]))
     return "。".join(summary)[:360]
