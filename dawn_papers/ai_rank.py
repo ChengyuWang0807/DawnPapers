@@ -99,6 +99,10 @@ def _matches(phrase, text, labels):
         return "ai for ai" in text
     if _contains(text, phrase):
         return True
+    # 公开标题和仓库名常用连字符或下划线。明确排除与主题使用同一种词界。
+    if phrase.isascii() and re.search(r"[-_ ]", phrase):
+        if _contains(re.sub(r"[-_ ]+", " ", text), re.sub(r"[-_ ]+", " ", phrase)):
+            return True
     concepts = {label for _, label in _topics(phrase)}
     if concepts:
         if not concepts <= labels:
@@ -165,6 +169,11 @@ def rank(candidates, context):
         topics.extend(a.strip() for a in aliases if isinstance(a, str) and a.strip())
     enabled = context.get("directions", DIRECTIONS)
     prefs = _preferences(context.get("research_preference") or "")
+    # 本次主题的同义词同样适用该主题已有的偏好，不能绕过“不看”。
+    if len(topics) > 1:
+        for phrases in prefs.values():
+            if any(norm(s) == norm(topic) for s in phrases):
+                phrases.extend(topics[1:])
     day = context.get("day")
     signals = []
     for i, row in enumerate(recent(context)):
