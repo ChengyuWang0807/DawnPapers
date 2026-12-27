@@ -1,4 +1,5 @@
 import { openReader } from "./reader.js";
+import { scheduleLabel } from "./tasks.js";
 
 const byId = id => document.getElementById(id);
 const names = {
@@ -109,6 +110,9 @@ function update() {
 }
 
 function showLocation() {
+  byId("schedule-check").hidden = !ready() || !!pick;
+  byId("schedule-note").textContent = pick || !ready() ? "保存偏好后，可查看本机实际运行计划。" :
+    "此处为自动运行偏好，实际计划以本机注册状态为准。";
   byId("path").textContent = pick?.display_path ?? state.display_path ?? "";
   byId("pick").textContent = pick ? "重新选择" : ready() ? "更换资料库" : "选择文件夹";
   byId("open-folder").hidden = !ready();
@@ -187,7 +191,7 @@ async function reload(message, kind, startup = false) {
     const result = await request("/bootstrap");
     if (startup && result.state === "ready" && new URLSearchParams(location.search).get("settings") !== "1") {
       byId("settings-page").hidden = true;
-      await openReader(result.issue_days ?? [], topics, request, result.library_epoch);
+      await openReader(result.issue_days ?? [], topics, request, result.library_epoch, result.settings, result.prepared_day);
     } else {
       render(result, message, kind);
     }
@@ -376,6 +380,14 @@ byId("cancel").onclick = () => {
 };
 byId("pick").onclick = () => run("请在系统窗口中选择文件夹…", choose);
 byId("open-folder").onclick = () => run("正在打开文件夹…", openFolder);
+byId("schedule-check").onclick = () => run("正在读取本机计划…", async () => {
+  try {
+    const result = await request("/tasks?epoch=" + encodeURIComponent(state.library_epoch));
+    byId("schedule-note").textContent = scheduleLabel(result);
+  } catch (error) {
+    byId("schedule-note").textContent = error.status ? error.message : "未能读取本机计划，请重试。";
+  }
+});
 byId("setup").onsubmit = event => {
   event.preventDefault();
   update();

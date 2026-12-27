@@ -1,4 +1,5 @@
-import { openLibrary, feedbackControls } from "./library.js";
+import { openLibrary, feedbackControls, artwork, libSize } from "./library.js";
+import { taskPanel, timeLabel, coverageLabel } from "./tasks.js";
 
 const get = id => document.getElementById(id);
 
@@ -178,11 +179,13 @@ function story(card, day, evidence, lead, feedback, change) {
     feedbackControls(card.card_id, feedback, change));
   text.append(actions);
   article.append(text);
-  if (!brief && /^[a-zA-Z0-9_-]+$/.test(card.card_id)) {
+  const src = artwork(card) || (lead && !brief && "/static/sunrise.png");
+  if (src) {
     const art = node("img", "art");
+    if (!artwork(card)) art.classList.add("landscape");
     art.alt = "";
     art.onerror = () => art.remove();
-    art.src = "/static/art/" + card.card_id + ".png";
+    art.src = src;
     article.append(art);
   }
   return article;
@@ -195,7 +198,9 @@ function theme(dark) {
   get("theme").setAttribute("aria-label", get("theme").title);
 }
 
-export async function openReader(days, topics, request, epoch) {
+export async function openReader(days, topics, request, epoch, settings, preparedDay) {
+  days = [...days];
+  if (preparedDay && !days.includes(preparedDay)) days.unshift(preparedDay);
   const scope = "?epoch=" + encodeURIComponent(epoch);
   const paper = get("paper");
   const stories = get("stories");
@@ -206,7 +211,7 @@ export async function openReader(days, topics, request, epoch) {
   const root = get("library");
   const enter = get("open-library");
   const notice = get("reader-notice");
-  let library, origin, generation = 0;
+  let library, origin, tasks, generation = 0, expired = false;
   let issue, evidence, direction = "";
 
   function feedbackFor(id) {
@@ -214,17 +219,28 @@ export async function openReader(days, topics, request, epoch) {
   }
 
   function report(error) {
+    if (expired) return;
     const stale = error.code === "stale_library";
+    if (stale) {
+      expired = true;
+      tasks?.disable();
+      generation++;
+      library?.hide();
+      get("daily-view").inert = root.inert = get("calendar").inert = true;
+      enter.disabled = get("back-issue").disabled = true;
+      for (const box of paper.querySelectorAll("dialog[open]")) box.close();
+    }
     const message = stale ? "资料库已切换，请重新打开当前库。" :
-      error.status === 409 ? "这条反馈已发生变化，请核对最新状态。" :
+      error.status === 409 ? error.message || "内容已发生变化，请核对最新状态。" :
       error.status ? error.message : "未收到操作结果，请重新读取并确认。";
     notice.hidden = false;
     notice.replaceChildren(document.createTextNode(message), button(stale ? "打开当前库" : "重新读取",
-      "", () => location.reload()), button("关闭", "", () => { notice.hidden = true; }));
+      "", () => location.reload()));
+    if (!stale) notice.append(button("关闭", "", () => { notice.hidden = true; }));
   }
 
   function position() {
-    return {index: dates.selectedIndex, direction, source: sources.value, y: window.scrollY};
+    return {day: dates.value, direction, source: sources.value, y: window.scrollY};
   }
 
   async function saveFeedback(id, before, changes) {
@@ -255,7 +271,7 @@ export async function openReader(days, topics, request, epoch) {
     } catch (error) {
       if (issue === displayed && root.hidden && error.status === 409 && error.code !== "stale_library") {
         const current = position();
-        await turn(current.index, current);
+        await turn(days.indexOf(current.day), current);
       }
       throw error;
     }
@@ -302,13 +318,13 @@ export async function openReader(days, topics, request, epoch) {
     document.title = (inLibrary ? "资料库 · " : "") + "朝闻道日报";
   }
 
-  function showLibrary() {
+  function showLibrary(sourceId) {
     if (!root.hidden) return;
     origin ??= position();
     switchView(true);
     library ??= openLibrary({ root, request, epoch, topics, days,
-      onDetail: openDetail, onLocate: locate, onChange: saveFeedback, onError: report });
-    library.show();
+      onDetail: openDetail, onLocate: locate, onChange: saveFeedback, onError: report, onStorage: showStorage });
+    library.show(sourceId);
   }
 
   async function locate(item) {
@@ -333,10 +349,10 @@ export async function openReader(days, topics, request, epoch) {
     get("back-library").hidden = true;
     const previous = origin;
     origin = null;
-    if (days.length) await turn(Math.max(0, previous.index), previous);
+    if (days.length) await turn(Math.max(0, days.indexOf(previous.day)), previous);
     else window.scrollTo(0, 0);
   };
-  enter.onclick = get("back-library").onclick = showLibrary;
+  enter.onclick = get("back-library").onclick = () => showLibrary();
   document.title = "朝闻道日报";
   paper.hidden = false;
   try { theme(localStorage.getItem("dawn-theme") === "night"); } catch { theme(false); }
@@ -351,14 +367,14 @@ export async function openReader(days, topics, request, epoch) {
     status.hidden = false;
   }
 
-  if (!days.length) {
+  function empty() {
     get("calendar").hidden = true;
+    issue = null;
     const settings = node("a", "primary", "个人设置");
     settings.href = "/?settings=1";
     message("还没有日报", settings);
-    if (location.hash === "#library") showLibrary();
-    return;
   }
+  if (!days.length) empty();
 
   function filter() {
     for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.value === direction));
@@ -366,8 +382,17 @@ export async function openReader(days, topics, request, epoch) {
       (!sources.value || card.source_id === sources.value));
     const dismissed = card => feedbackFor(card.card_id)?.interest === "dismissed";
     cards.sort((a, b) => dismissed(a) - dismissed(b));
-    stories.replaceChildren(...cards.map((card, i) => story(card, issue.day, evidence, i === 0,
-      feedbackFor(card.card_id), updateDaily)));
+    const rows = cards.map((card, i) => story(card, issue.day, evidence, i === 0,
+      feedbackFor(card.card_id), updateDaily));
+    // 短讯独占一行，前后的普通卡各自配对。
+    for (let i = 0; i < rows.length; i++) {
+      if (!rows[i].classList.contains("regular")) continue;
+      if (rows[i + 1]?.classList.contains("regular")) {
+        rows[i].classList.add("left");
+        rows[++i].classList.add("right");
+      } else rows[i].classList.add("single");
+    }
+    stories.replaceChildren(...rows);
     status.hidden = true;
     if (!cards.length) message("没有符合条件的内容", button("重置筛选", "primary", () => {
       direction = sources.value = "";
@@ -382,6 +407,7 @@ export async function openReader(days, topics, request, epoch) {
     const day = days[index];
     dates.value = day;
     dates.disabled = get("older").disabled = get("newer").disabled = true;
+    tasks?.redraw();
     get("date").textContent = day.replaceAll("-", ".");
     get("edition").textContent = "正在读取…";
     get("filters").hidden = status.hidden = true;
@@ -390,32 +416,178 @@ export async function openReader(days, topics, request, epoch) {
       const loaded = await loadIssue(day);
       if (key !== generation) return;
       [issue, evidence] = loaded;
+      if (day === preparedDay) preparedDay = null;
       const counts = new Map();
       for (const card of issue.cards) counts.set(card.source_id, (counts.get(card.source_id) ?? 0) + 1);
       sources.replaceChildren(new Option("全部来源", ""));
       for (const [id, count] of counts) sources.add(new Option(id + " · " + count, id));
       direction = restore?.direction || "";
       if (restore?.source) sources.value = restore.source;
+      if (sources.selectedIndex < 0) sources.selectedIndex = 0;
       get("filters").hidden = false;
+      get("filters").append(get("directory"));
       const weekday = "日一二三四五六"[new Date(day).getUTCDay()];
-      get("edition").textContent = "星期" + weekday + " · 样刊 · " + issue.cards.length + " 条内容";
+      get("edition").textContent = "星期" + weekday + " · " + issue.cards.length + " 条内容";
       document.title = day + " · 朝闻道日报";
       filter();
       if (restore) window.scrollTo(0, restore.y);
     } catch (error) {
+      if (key !== generation) return;
+      if (day === preparedDay && error.status === 404) {
+        // 预备稿正式发布时可能全部排重。继续阅读最近一期，不补搜。
+        preparedDay = null;
+        days.splice(index, 1);
+        dates.remove(index);
+        if (days.length) return turn(0);
+        empty();
+        return;
+      }
       get("edition").textContent = "读取失败";
       const switched = error.code === "stale_library";
+      if (switched) report(error);
       const lost = error.status === 503;
       const reason = switched ? "资料库已切换，请重新打开当前库。" :
         lost ? "资料库不可用，请恢复原目录后重新读取。" : "无法读取本期日报";
       message(reason, button(switched ? "打开当前库" : "重新读取", "primary",
         () => switched || lost ? location.reload() : turn(index)));
     } finally {
-      enter.disabled = get("back-library").disabled = dates.disabled = false;
-      get("older").disabled = index === days.length - 1;
-      get("newer").disabled = index === 0;
+      if (key === generation || expired) {
+        enter.disabled = get("back-library").disabled = expired;
+        dates.disabled = false;
+        get("older").disabled = dates.selectedIndex === days.length - 1;
+        get("newer").disabled = dates.selectedIndex === 0;
+        tasks?.redraw();
+      }
     }
   }
+
+  // 按日期恢复而非按下拉框序号，新增一期不改变当前正在读的那一期。
+  async function sync(day) {
+    const result = await request("/bootstrap");
+    if (expired || result.library_epoch !== epoch) throw Object.assign(Error(), {code:"stale_library"});
+    if (result.state !== "ready") throw Error();
+    settings.append_count = result.settings.append_count;
+    const current = position();
+    days.splice(0, days.length, ...(result.issue_days ?? []));
+    dates.replaceChildren(...days.map(d => new Option(d.replaceAll("-", "."), d)));
+    if (days.includes(current.day)) dates.value = current.day;
+    get("calendar").hidden = !root.hidden || !days.length;
+    if (!root.hidden || !days.length || dates.disabled) return;
+    get("older").disabled = dates.selectedIndex === days.length - 1;
+    get("newer").disabled = dates.selectedIndex === 0;
+    if (!current.day || current.day === day) await turn(dates.selectedIndex, current);
+  }
+
+  async function view(job, clear) {
+    if (!days.includes(job.day)) await sync(job.day);
+    if (expired) return false;
+    const index = days.indexOf(job.day);
+    if (index < 0) throw Error();
+    if (!root.hidden) {
+      library.hide();
+      switchView(false);
+      get("back-library").hidden = false;
+    }
+    if (issue?.day !== job.day || !issue.cards.some(c => c.card_id === job.first_new_card_id)) {
+      await turn(index, position());
+    }
+    if (expired || issue?.day !== job.day || !issue.cards.some(c => c.card_id === job.first_new_card_id)) throw Error();
+    if (clear) {
+      direction = sources.value = "";
+      filter();
+    }
+    const card = [...stories.children].find(row => row.dataset.cardId === job.first_new_card_id);
+    if (!card) return false;
+    card.tabIndex = -1;
+    card.focus({preventScroll:true});
+    card.scrollIntoView({block:"start"});
+    return true;
+  }
+
+  let query = 0;
+  async function inspect(id, heading, path, render) {
+    const key = ++query;
+    const box = dialog(id, heading);
+    const content = node("div", "inspection", "正在读取…");
+    box.append(content);
+    if (!box.open) box.showModal();
+    try {
+      const result = await request(path);
+      if (expired || !box.open || key !== query) return;
+      content.replaceChildren();
+      render(content, result, box);
+    } catch (error) {
+      if (key !== query || !box.open) return;
+      if (error.code === "stale_library") return report(error);
+      content.replaceChildren(node("p", "", error.status ? error.message : "读取失败，请确认本机服务仍在运行。"),
+        button("重试", "primary", () => inspect(id, heading, path, render)));
+    }
+  }
+
+  function showStorage() {
+    inspect("space", "空间统计", "/storage" + scope, (content, data) => {
+      content.append(node("p", "muted", data.path));
+      for (const [key, label] of [["files", "原文、证据与总结"], ["reports", "离线日报"],
+        ["database", "数据库"], ["work", "工作文件"], ["free", "磁盘可用空间"]]) {
+        const line = node("div", "space-row", label);
+        line.append(node("strong", "", libSize(data[key + "_bytes"])));
+        content.append(line);
+      }
+    });
+  }
+
+  get("directory").onclick = () => {
+    const day = dates.value;
+    const path = "/sources" + scope + (day ? "&day=" + encodeURIComponent(day) : "");
+    inspect("catalog", "信息源目录", path, (content, data, box) => {
+      content.append(node("p", "muted", (data.day || "暂无日报") + " · 按主出处统计，发现渠道不重复计入。"));
+      for (const item of data.sources) {
+        const row = node("div", "source-row");
+        const actions = node("div", "source-links");
+        const name = item.source_id;
+        const title = node("strong", "", name);
+        const local = button("本期 " + item.count, "", () => {
+          box.close();
+          direction = "";
+          sources.value = name;
+          filter();
+          tabs.scrollIntoView({block:"start"});
+        });
+        local.disabled = !item.count || !issue || day !== issue.day || ![...sources.options].some(o => o.value === name);
+        const history = button("历期 " + item.total + " →", "", () => { box.close(); showLibrary(name); });
+        history.disabled = !item.total;
+        actions.append(title, local, history);
+        if (original(item)) actions.append(link("原站 ↗", original(item)));
+        const info = [coverageLabel({status:item.status, message:item.message}), timeLabel(item.checked_at),
+          item.publishers?.length && "发布者 " + item.publishers.join("、"),
+          item.channels?.length && "发现渠道 " + item.channels.join("、")].filter(Boolean);
+        row.append(actions, node("div", "muted", info.join(" · ")));
+        content.append(row);
+      }
+      if (!data.sources.length) content.append(node("p", "", "暂无来源记录。"));
+      if (data.coverage?.length) {
+        const list = node("details", "credits");
+        list.append(node("summary", "", "各渠道覆盖与缺口 · 北京时间"));
+        for (const item of data.coverage) {
+          const lines = [coverageLabel(item)];
+          if (item.covered) lines.push("已覆盖 " + item.covered.map(timeLabel).join(" 至 "));
+          for (const gap of item.gaps ?? []) {
+            if (Array.isArray(gap)) lines.push("缺口 " + gap.map(timeLabel).join(" 至 "));
+          }
+          list.append(node("p", "muted", lines.join("\n")));
+        }
+        content.append(list);
+      }
+      if (data.leads?.length) {
+        content.append(node("h3", "", "未核实线索 · 未入刊"));
+        for (const item of data.leads) {
+          const line = node("p", "", [item.source_id, item.phase].filter(Boolean).join(" · ") + "　");
+          line.append(original(item) ? link(item.title + " ↗", original(item)) : item.title);
+          content.append(line);
+        }
+      }
+    });
+  };
 
   for (const topic of ["", ...topics]) {
     const tab = button(topic || "全部方向", "", () => { direction = topic; filter(); });
@@ -427,6 +599,8 @@ export async function openReader(days, topics, request, epoch) {
   dates.onchange = () => turn(dates.selectedIndex);
   get("older").onclick = () => turn(dates.selectedIndex + 1);
   get("newer").onclick = () => turn(dates.selectedIndex - 1);
+  tasks = taskPanel({request, settings, epoch, stale:report, sync, view,
+    displayed: () => !days.length ? null : !dates.disabled && issue?.day === dates.value ? issue : undefined});
   if (location.hash === "#library") showLibrary();
-  else await turn(0);
+  else if (days.length) await turn(0);
 }

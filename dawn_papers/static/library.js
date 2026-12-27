@@ -66,14 +66,21 @@ export function feedbackControls(cardId, feedback, onChange) {
   return group;
 }
 
-function libSize(bytes) {
+export function libSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "未知";
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
   let i = 0;
   while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
   return Number(bytes.toFixed(1)) + " " + units[i];
 }
 
-export function openLibrary({root, request, epoch, topics, days, onDetail, onLocate, onChange, onError}) {
+// 仅使用随程序发布的插图，不按外部卡号探测地址。
+const illustrations = new Set(["aasist4", "arc", "claude", "espa", "llama", "recurva", "scenecompiler"]);
+export function artwork(card) {
+  if (card.kind !== "brief" && illustrations.has(card.card_id)) return "/static/art/" + card.card_id + ".png";
+}
+
+export function openLibrary({root, request, epoch, topics, days, onDetail, onLocate, onChange, onError, onStorage}) {
   let view = "all", direction = "", page = 1, position = 0;
   let active = false, sequence = 0, timer;
   const sidebar = libNode("aside", "lib-side");
@@ -104,8 +111,9 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
   }
   sidebar.append(views, libNode("h3", "", "研究方向"), directions);
 
-  if (days.length) {
-    const tools = libNode("div", "lib-offline");
+  if (onStorage) sidebar.append(libButton("空间统计", "lib-space", onStorage));
+  const tools = libNode("div", "lib-offline");
+  {
     const message = libNode("div", "lib-saved");
     message.setAttribute("role", "status");
     const open = libButton("打开资料库目录 ↗", "", async () => {
@@ -161,7 +169,6 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
   const day = libNode("select", "");
   day.setAttribute("aria-label", "收录日");
   day.add(new Option("全部日期", ""));
-  for (const value of days) day.add(new Option(value, value));
   const pdf = libNode("input", "");
   pdf.type = "checkbox";
   const label = libNode("label", "");
@@ -200,11 +207,11 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
     const { card, asset_id, url } = item;
     const entry = libNode("article", "lib-row");
     entry.dataset.cardId = card.card_id;
-    if (card.kind !== "brief" && /^[a-zA-Z0-9_-]+$/.test(card.card_id)) {
+    if (artwork(card)) {
       const img = libNode("img", "lib-art");
       img.alt = "";
       img.onerror = () => img.remove();
-      img.src = "/static/art/" + card.card_id + ".png";
+      img.src = artwork(card);
       entry.append(img);
     }
     const copy = libNode("div", "lib-copy");
@@ -250,6 +257,7 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
     scope.textContent = [labels[view], ...selectedFilters, "共 " + result.total + " 条"].join(" · ");
     const selected = source.value;
     source.replaceChildren(new Option("全部来源", ""), ...result.sources.map(id => new Option(id, id)));
+    if (selected && !result.sources.includes(selected)) source.add(new Option(selected, selected));
     source.value = selected;
     slots.replaceChildren(...result.items.map(row));
     if (!result.total) {
@@ -309,8 +317,20 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
   }
 
   return {
-    show() {
+    show(sourceId) {
       active = true;
+      tools.hidden = !days.length;
+      const selectedDay = day.value;
+      day.replaceChildren(new Option("全部日期", ""), ...days.map(d => new Option(d, d)));
+      day.value = selectedDay;
+      if (sourceId) {
+        view = "all";
+        direction = search.value = day.value = "";
+        pdf.checked = false;
+        source.replaceChildren(new Option(sourceId, sourceId));
+        position = 0;
+        page = 1;
+      }
       const y = position;
       if (!y) window.scrollTo(0, 0);
       return refresh(page, y);

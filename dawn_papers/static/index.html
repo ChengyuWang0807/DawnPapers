@@ -68,7 +68,9 @@
               </label>
               <label><input id="notify" type="checkbox">完成后通知我</label>
             </div>
-            <p>当前仅保存自动运行和通知偏好，尚未启用系统计划。</p>
+            <p><span id="schedule-note">保存偏好后，可查看本机实际运行计划。</span>
+              <button type="button" class="link" id="schedule-check" hidden>查看运行计划</button>
+            </p>
           </section>
           <section id="personal">
             <h2><label for="research_preference">我的研究偏好</label></h2>
@@ -106,7 +108,10 @@
           </label>
           <button id="newer" aria-label="下一期" title="下一期"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
         </div>
-        <div id="edition"></div>
+        <div class="edition-row">
+          <span id="edition"></span>
+          <button id="check-update" hidden>检查更新</button>
+        </div>
       </div>
       <h1><img src="/static/masthead.png" alt="朝闻道日报 · Dawn Papers"></h1>
       <div class="tools">
@@ -133,7 +138,32 @@
     </nav>
     <div id="paper-status" role="status"></div>
     <div id="stories"></div>
+    <div id="paper-end">
+      <button id="generate" class="primary" hidden>生成今日日报</button>
+      <button id="append" class="primary" hidden></button>
+      <button id="directory">信息源目录</button>
+      <button id="task-refresh" hidden>重新读取任务状态</button>
     </div>
+    </div>
+    <aside id="task" aria-label="出刊任务" hidden>
+      <button id="task-toggle" aria-expanded="true" aria-controls="task-body"></button>
+      <div id="task-body">
+        <div id="task-stage" role="status"></div>
+        <div id="task-count"></div>
+        <progress id="task-meter" aria-label="核验进度" hidden></progress>
+        <div id="task-info"></div>
+        <div id="task-error" role="alert"></div>
+        <div class="task-actions">
+          <button id="task-stop" hidden>停止</button>
+          <button id="task-retry" hidden>重试</button>
+          <button id="task-read" hidden>重新读取</button>
+          <button id="task-view" hidden>查看新增内容 →</button>
+          <button id="task-close" hidden>关闭</button>
+        </div>
+      </div>
+    </aside>
+    <dialog id="catalog" aria-label="信息源目录"></dialog>
+    <dialog id="space" aria-label="空间统计"></dialog>
     <dialog id="detail" aria-label="深入总结"></dialog>
     <dialog id="proof" aria-label="原文依据"></dialog>
   </main>
