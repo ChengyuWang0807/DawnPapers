@@ -1,7 +1,7 @@
 """独立库的只读识别、创建及设置事务。"""
 
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
@@ -52,6 +52,8 @@ class Library:
     settings: dict
     field_revisions: dict
     issue_days: list[str]
+    # 仅供当前进程识别文件替换，不进入数据库、位置文件或页面。
+    file_id: tuple = field(default=(), compare=False, repr=False)
 
 
 def _check_file(path):
@@ -62,7 +64,12 @@ def _check_file(path):
     return info
 
 
-def _read(db):
+def file_id(path):
+    info = _check_file(path)
+    return (info.st_dev, info.st_ino, info.st_ctime_ns if os.name == "nt" else None)
+
+
+def _read(db, identity=()):
     if (db.execute("PRAGMA application_id").fetchone()[0] != APP_ID
             or db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
         raise ValueError("库标识或版本不受支持。")
@@ -82,22 +89,24 @@ def _read(db):
     days = []
     if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='issues'").fetchone():
         days = [row[0] for row in db.execute("SELECT day FROM issues ORDER BY day DESC")]
-    return Library(library_id, settings, revisions, days)
+    return Library(library_id, settings, revisions, days, identity)
 
 
 @contextmanager
 def open_library(directory, *, writable=False):
     path = directory / DATABASE
-    _check_file(path)
+    identity = file_id(path)
     # 预览不回放日志，也不生成辅助文件。带有未完成事务的库需先恢复。
     if any(os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")):
         raise ValueError("资料库忙或需要恢复。")
     mode = "?mode=rw" if writable else "?mode=ro&immutable=1"
     with closing(sqlite3.connect(path.as_uri() + mode, uri=True)) as db, db:
+        if identity != file_id(path):
+            raise LibraryMismatch("打开资料库时数据库文件已更换。")
         db.execute("PRAGMA trusted_schema=OFF")
         if writable:
             db.execute("BEGIN IMMEDIATE")
-        yield db, _read(db)
+        yield db, _read(db, identity)
 
 
 def inspect_library(directory):
@@ -265,7 +274,7 @@ def create_library(directory, settings):
                 library_id, json.dumps(settings, ensure_ascii=False),
                 json.dumps(dict.fromkeys(settings, 1)),
             ))
-            result = _read(db)
+            result = _read(db, file_id(temp))
         if any(entry != temp for entry in directory.iterdir()):
             raise FileExistsError("目录已变化。")
         publish(temp, directory / DATABASE)
@@ -275,10 +284,10 @@ def create_library(directory, settings):
 
 
 @contextmanager
-def edit_settings(directory, library_id, changes, expected):
+def edit_settings(directory, library_id, changes, expected, *, expected_file=None):
     """在调用方完成位置发布后才提交；异常退出时由 SQLite 回滚。"""
     with open_library(directory, writable=True) as (db, current):
-        if current.library_id != library_id:
+        if current.library_id != library_id or (expected_file and current.file_id != expected_file):
             raise LibraryMismatch("资料库编号不符。")
         if any(current.field_revisions[k] != v for k, v in expected.items()):
             raise FieldConflict
@@ -296,8 +305,8 @@ def edit_settings(directory, library_id, changes, expected):
         yield current
 
 
-def save_settings(directory, library_id, changes, expected):
-    with edit_settings(directory, library_id, changes, expected) as current:
+def save_settings(directory, library_id, changes, expected, *, expected_file=None):
+    with edit_settings(directory, library_id, changes, expected, expected_file=expected_file) as current:
         return current
 
 
