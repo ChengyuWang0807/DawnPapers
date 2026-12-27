@@ -136,10 +136,10 @@ body:has(#paper:not([hidden])) { width: min(96%, 1520px); }
   font-size: clamp(21px, 1.88vw, 31px);
   line-height: 1.28;
   letter-spacing: -.025em;
-  text-wrap: pretty;
+  text-wrap: balance;
   -webkit-text-stroke: .018em;
 }
-#paper .lead .title { font-size: clamp(33px, 3.52vw, 56px); }
+#paper .lead .title { font-size: clamp(29px, 3.08vw, 49px); }
 #stories .summary { margin-top: .6em; font-size: max(15px, .85em); line-height: 1.55; text-wrap: pretty; }
 #stories .lead .summary { font-size: 1em; letter-spacing: -.012em; }
 #paper .actions, #detail .references { margin-top: 1.6em; gap: 1em; font-weight: bold; }
@@ -188,12 +188,15 @@ html:has(dialog[open]) { overflow: hidden; }
   line-height: 1.75;
 }
 #paper dialog::backdrop { background: rgb(12 10 8 / 58%); }
-#paper dialog .close { float: right; font: 30px/1 sans-serif; width: 38px; height: 38px; }
+#paper dialog .close { position: sticky; top: 0; background: var(--paper); border-radius: 50%; float: right; font: 30px/1 sans-serif; width: 38px; height: 38px; }
 .rubric { border-bottom: 4px double; padding-bottom: .55em; margin-bottom: 1em; }
 #paper dialog h2 { font-size: 1.5em; margin: .45em 0; }
 #paper dialog .title { margin: .65em 0; font-size: 1.2em; }
 #paper dialog p { white-space: pre-wrap; margin: .85em 0; }
 #paper .muted { color: var(--muted); font-size: .86em; }
+.credits { border-top: 1px solid var(--line); padding-top: .65em; margin-top: 1.15em; font-size: .94em; }
+.credits summary { font-weight: normal; }
+#paper #proof .actions { margin-top: .9em; }
 .preview img { display: block; max-width: 100%; margin: 1em auto; }
 @media (min-width: 901px) {
   #stories .regular:nth-child(2n of .regular) { padding-left: 1.3em; }
@@ -201,6 +204,11 @@ html:has(dialog[open]) { overflow: hidden; }
     content: ""; position: absolute; inset: 1.45em auto 1.45em 0; border-left: 1px solid var(--line);
   }
   #stories .regular:nth-child(odd of .regular) { padding-right: 1.3em; }
+  #stories .regular:nth-child(odd of .regular):last-child { grid-column: 1 / -1; padding-right: .42em; }
+  #stories .regular:nth-child(odd of .regular):last-child:has(.art) {
+    grid-template-columns: minmax(0, 2fr) 1fr;
+  }
+  #stories .regular:last-child .art { max-height: 13em; }
 }
 @media (max-width: 1120px) {
   #filters { gap: .5em; }

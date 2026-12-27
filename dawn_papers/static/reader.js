@@ -38,10 +38,9 @@ function asset(id) {
 async function checkPDF(url) {
   try {
     const response = await fetch(url, {
-      headers: { Range: "bytes=0-4" }, mode: "same-origin", redirect: "error",
+      method: "HEAD", mode: "same-origin", redirect: "error",
       cache: "no-store", signal: AbortSignal.timeout(5000),
     });
-    await response.body?.cancel();
     return response.ok && response.headers.get("Content-Type")?.split(";")[0] === "application/pdf";
   } catch { return false; }
 }
@@ -60,6 +59,7 @@ function showProof(item) {
   const location = [item.source_id, item.version, item.pdf && "第 " + item.page + " 页", item.section];
   box.append(node("h2", "", location.filter(Boolean).join(" · ")), node("p", "", item.excerpt));
   const actions = node("div", "actions");
+  box.append(actions);
   if (item.pdf) {
     actions.append(link("打开 PDF 第 " + item.page + " 页 ↗", item.pdf + "#page=" + item.page, "primary"));
     const preview = asset(item.preview_id);
@@ -74,7 +74,6 @@ function showProof(item) {
     }
   }
   if (original(item)) actions.append(link("原文 ↗", original(item)));
-  box.append(actions);
   box.showModal();
 }
 
@@ -128,9 +127,11 @@ function story(card, day, evidence, lead) {
   const text = node("div", "copy");
   const source = evidence.get(card.evidence_ids[0]);
   const url = original(source);
-  const name = card.display_name || card.product || card.original_title?.split(": ")[0] || card.source_id;
+  const release = card.source_id === "GitHub Releases";
+  const work = card.display_name || card.product || card.original_title?.split(": ")[0] || card.source_id;
+  const name = release && source?.version && !work.includes(source.version) ? work + " " + source.version : work;
   const meta = node("div", "meta");
-  meta.append(node("strong", "", card.direction), url ? link(card.source_id + " ↗", url)
+  meta.append(node("strong", "", card.direction), url ? link((release ? "GitHub" : card.source_id) + " ↗", url)
     : node("span", "", card.source_id), node("span", "", dateLabel(card, day)));
   if (brief) meta.append(node("span", "", [card.publisher, card.phase].filter(Boolean).join(" · ")));
   if (card.follow_up_to) meta.append(node("strong", "", "后续进展"));
@@ -149,11 +150,18 @@ function story(card, day, evidence, lead) {
     box.append(meta.cloneNode(true), node("h2", "", card.original_title || name),
       annotated("h3", card, "title", evidence), annotated("p", card, "summary", evidence),
       annotated("p", card, "detail", evidence));
-    const credits = [...(card.authors ?? []), ...(card.institutions ?? []), ...(card.tags ?? [])];
-    if (credits.length) box.append(node("p", "muted", credits.join(" · ")));
+    if (card.tags?.length) box.append(node("p", "muted", card.tags.join("　·　")));
     const refs = references();
     if (source?.pdf && url) refs.append(link("原文 ↗", url));
     box.append(refs);
+    if (card.authors?.length || card.institutions?.length) {
+      const credits = node("details", "credits");
+      credits.append(node("summary", "", card.authors?.length ? "作者与机构" : "发布机构"));
+      for (const group of [card.authors, card.institutions]) {
+        if (group?.length) credits.append(node("p", "muted", group.join(" · ")));
+      }
+      box.append(credits);
+    }
     box.showModal();
   }
   const actions = node("div", "actions");
@@ -174,6 +182,7 @@ function theme(dark) {
   document.documentElement.classList.toggle("night", dark);
   get("theme").setAttribute("aria-pressed", String(dark));
   get("theme").title = dark ? "切换日间模式" : "切换夜间模式";
+  get("theme").setAttribute("aria-label", get("theme").title);
 }
 
 export async function openReader(days, topics, request) {

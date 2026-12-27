@@ -73,7 +73,7 @@ const defaultTime = "06:42";
 sample.boot.defaults.reading_time = defaultTime;
 window.fetch = async (path, options) => {
   if (path.startsWith("/assets/")) {
-    return pdfFiles.has(path) ? new Response("%PDF-", {status:206, headers:{"Content-Type":"application/pdf"}})
+    return pdfFiles.has(path) && options.method === "HEAD" ? new Response(null, {status:200, headers:{"Content-Type":"application/pdf"}})
       : new Response("", {status:404});
   }
   const {method, headers, body} = options;
