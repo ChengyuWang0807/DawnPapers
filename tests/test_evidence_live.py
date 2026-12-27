@@ -228,6 +228,57 @@ class VerifyTests(unittest.TestCase):
             self.assertNotIn("phase", row)
             self.assertEqual(row["verification"], "pending")
 
+    def test_reset_scope_and_tense_require_the_original_action(self):
+        for post, phase in (
+            ("We have reset the countdown timer. The quota reset will land tomorrow.", "预告"),
+            ("We reset the timer, and will reset Codex usage tomorrow.", "预告"),
+            ("We reset passwords for Plus users.", None),
+            ("Your quota reset timer is live.", None),
+            ("We just reset the quota reset time.", None),
+            ("We will reset your password tomorrow.", None),
+            ("We just reset the Codex editor settings.", None),
+            ("We have reset our internal test usage limits.", None),
+            ("We haven't reset your usage limits.", None),
+            ("If we reset the quota, it would help.", None),
+            ("Reset lands before 1pm PST today.", "预告"),
+            ("Reset landing tomorrow by 4pm PST.", "预告"),
+            ("The quota reset will be completed tomorrow.", "预告"),
+            ("We just reset!", "兑现"),
+            ("We just reset Codex!", "兑现"),
+            ("We’ll reset Codex limits soon.", "预告"),
+            ("Reset is live.", "兑现"),
+            ("We’ve just reset Codex usage limits.", "兑现"),
+            ("Your quota has been reset.", "兑现"),
+            ("We just reset usage limits. Expect another reset tomorrow.", "兑现及预告"),
+            ("Plus reset got a bit stuck, but done now. Tomorrow there is another one.", "兑现及预告"),
+            ("We just reset usage limits, and another reset will land tomorrow.", "兑现及预告"),
+            ("We have issued one banked reset credit for Plus users.", "已发券"),
+            ("We just reset usage limits, and next one tomorrow.", "兑现及预告"),
+        ):
+            with self.subTest(post=post):
+                self.assert_post_phase(post, phase)
+        self.assert_post_phase("We just reset!", None, author="openai")
+        self.assert_post_phase("We just reset our usage limits.", "兑现", author="openai")
+        self.assert_post_phase("Resetting Gemini quota for everyone!", "进行中", author="_mohansolo")
+
+    def assert_post_phase(self, post, phase, author="thsottiaux"):
+        url = f"https://x.com/{author}/status/1900000000000000001"
+        row = dict(material="product", source_id="X", event_id="p4", verification="pending",
+                   url=url, external_id=url.split("/")[-1], excerpt="Aggregator claims quota was reset")
+        self.get.return_value = json.dumps({
+            "url": url, "author_url": f"https://x.com/{author}",
+            "html": f'<p>{post}</p><a href="{url}">date</a>',
+        }).encode()
+        refs, assets = self.verify(row)
+        self.assertEqual(row.get("phase"), phase)
+        self.assertFalse(assets)
+        if phase is None:
+            self.assertEqual(refs, [])
+            self.assertEqual(row["verification"], "pending")
+        else:
+            self.assertEqual(row["verification"], "verified")
+            self.assertEqual(refs[0]["excerpt"], post)
+
     def test_completed_plus_future_reset_replaces_aggregator_scope_and_time(self):
         url = "https://x.com/thsottiaux/status/1900000000000000001"
         row = dict(material="product", kind="brief", source_id="X", event_id="p2",
