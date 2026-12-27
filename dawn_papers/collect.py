@@ -346,6 +346,26 @@ def _merge(rows):
         for field in ("authors", "published_at", "listed_at", "list_day", "heat"):
             if row.get(field) and not old.get(field):
                 old[field] = row[field]
+    # 同日同文只折叠一对一的官方镜像。沿用带原文锚点的 RSS 旧编号及核验地址。
+    mirrors = {}
+    for key, row in found.items():
+        if row.get("mirror_digest") and row["source_id"] == updates.SOURCE:
+            identity = row["publisher"], row["event_at"][:10], row["mirror_digest"]
+            mirrors.setdefault(identity, []).append(key)
+    for keys in mirrors.values():
+        if len(keys) != 2:
+            continue
+        by_url = {found[k]["url"]: k for k in keys}
+        if updates.CODEX not in by_url or updates.CHATGPT not in by_url:
+            continue
+        keep, drop = by_url[updates.CODEX], by_url[updates.CHATGPT]
+        known = {found[k]["related_external_id"] for k in keys if found[k].get("related_external_id")}
+        if len(known) > 1:
+            continue
+        if found[drop].get("related_external_id") and not found[keep].get("related_external_id"):
+            keep, drop = drop, keep
+        row, other = found[keep], found.pop(drop)
+        row["discovered_via"] = list(dict.fromkeys(row["discovered_via"] + other["discovered_via"]))
     return list(found.values())
 
 

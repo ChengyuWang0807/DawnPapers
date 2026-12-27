@@ -201,6 +201,14 @@ def _paper(candidate, folder, prefix, cancelled):
     return refs, assets, dates
 
 
+_RECURRING = re.compile(
+    r"\b(?:(?:every|each) (?:(?:other|\d+|[a-z]+) )?(?:minutes?|hours?|days?|weeks?|months?|years?|"
+    r"morning|evening|night|midnight|noon|(?:mon|tues|wednes|thurs|fri|satur|sun|week)day|weekend|\d+[hm])|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun|week)days|weekends|(?:once|twice|\d+ times) (?:a|per) (?:hour|day|week|month)|"
+    r"(?:hourly|daily|weekly|monthly)(?=$|,| (?:at|on|from|we|for|basis)\b)|routinely|regularly)\b"
+)
+
+
 def _reset_phase(text, author):
     """仅用已核对作者和编号的原帖判断，不能从同帖另一个动作借用额度或时态。"""
     text = text.casefold().replace("’", "'")
@@ -216,6 +224,9 @@ def _reset_phase(text, author):
                 r"\b(?:timers?|countdown|clock|passwords?|credentials?|keys?|tokens?|settings?|"
                 r"cache|buttons?|links?|schedule|reset (?:time|date|reminder)|internal|sandbox|tests?|demo)\b",
                 clause):
+            continue
+        # 周期规则不代表临时重置。保留同帖其他分句中的独立公告。
+        if _RECURRING.search(clause):
             continue
         future = re.search(r"(?:'ll|\bwill|tomorrow|going to|next week|expect|scheduled|lands?|landing)\b", clause)
         if done and future and re.search(r"\b(?:(?:another|next) one|do so again)\b", clause):
