@@ -105,11 +105,15 @@ def create_app(config_dir=None, picker=None):
     def issue(day: str):
         return JSONResponse(service.read(reading.read_issue, day))
 
-    @app.get("/assets/{asset_id:path}")
-    def asset(asset_id: str):
+    @app.api_route("/assets/{asset_id:path}", methods=["GET", "HEAD"])
+    def asset(asset_id: str, request: Request):
         stream, media_type, size = service.read(reading.read_asset, asset_id)
+        headers = {"Content-Length": str(size)}
+        if request.method == "HEAD":
+            stream.close()
+            return Response(media_type=media_type, headers=headers)
         return StreamingResponse(iter(partial(stream.read, 65536), b""), media_type=media_type,
-                                 headers={"Content-Length": str(size)},
+                                 headers=headers,
                                  background=BackgroundTask(stream.close))
 
     async def execute(action, request):

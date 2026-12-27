@@ -172,7 +172,11 @@ class BackendTests(unittest.TestCase):
             raw, _ = self.request("GET", "/issues/" + issue["day"])
             self.assertEqual(json.loads(raw), issue)
         for key in assets:
+            body, metadata = self.request("HEAD", "/assets/" + key)
+            self.assertEqual(body, b"")
             raw, headers = self.request("GET", "/assets/" + key)
+            for field in ("Content-Length", "Content-Type"):
+                self.assertEqual(metadata[field], headers[field])
             self.assertEqual(raw, key.encode())
             self.assertEqual(int(headers["Content-Length"]), len(raw))
             self.assertEqual(headers["Content-Type"],
@@ -241,6 +245,7 @@ class BackendTests(unittest.TestCase):
         reading.install_issues(self.folder, issues, assets)
         pdf = self.folder / assets["pdf-espa"]
         pdf.unlink()
+        self.request("HEAD", "/assets/pdf-espa", status=404)
         self.request("GET", "/assets/pdf-espa", status=404)
         os.link(outside, pdf)
         self.request("GET", "/assets/pdf-espa", status=404)
