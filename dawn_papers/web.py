@@ -170,6 +170,8 @@ def create_app(config_dir=None, picker=None, opener=None):
         if {"topic", "count"} & body.keys() and body.get("action") != "append":
             raise SetupError("invalid_input")
         topic = body.pop("topic", "")
+        if "count" in body and type(body["count"]) is not int:
+            raise SetupError("invalid_input")
         batch = body.pop("count", None)
         if not isinstance(topic, str) or (topic and not topic.strip()):
             raise SetupError("invalid_input")

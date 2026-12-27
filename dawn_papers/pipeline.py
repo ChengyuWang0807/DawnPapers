@@ -41,7 +41,8 @@ def _shortlist(rows, count):
 
 def _queries(context):
     if context["topic"]:
-        return [context["topic"]]
+        from .lookup import _queries as public_queries
+        return public_queries(context["topic"])[0]
     phrases = {
         "模型架构": "large language model architecture",
         "模型训练": "language model self improvement",
@@ -53,6 +54,21 @@ def _queries(context):
     recent = [f["direction"] for f in context["feedback"] if f.get("interest") == "interested"]
     enabled = context["directions"]
     return [phrases[d] for d in dict.fromkeys(recent + enabled) if d in enabled and d in phrases][:3]
+
+
+def _eligible(item, now):
+    # 新榜单再次提到旧作，不自动当成新事件。无日期的仓库只能标收录日。
+    stamp = _time(item)
+    if not stamp:
+        return True
+    try:
+        instant = datetime.fromisoformat(stamp)
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=now.tzinfo)
+        age = now - instant
+        return timedelta(0) <= age <= timedelta(days=30)
+    except (ValueError, TypeError):
+        return False
 
 
 def _time(item):
@@ -83,23 +99,47 @@ class Editor:
         task = self.task
         with task.transaction() as (db, folder, lib):
             snap = publication.snapshot(db, self.day)
-            self.pool = publication.pool(db, self.day, used=snap["used"])
+            rows = publication.pool(db, self.day, used=snap["used"])
+            self.pool = [row for row in rows if _eligible(row, task.clock())]
+            if task.job["topic"].endswith("论文"):
+                self.pool = [row for row in self.pool if row["material"] == "paper"]
             self.cursors = snap["cursors"]
             self.original = snap["issue"]
             self.settings = lib.settings
             self.context = dict(day=self.day, directions=lib.settings["directions"],
                                 research_preference=lib.settings["research_preference"],
-                                feedback=snap["feedback"], topic=task.job["topic"], target=task.remaining,
+                                feedback=snap["feedback"], topic=task.job["topic"].removesuffix("论文").strip(),
+                                target=task.remaining,
                                 allow_briefs=not self.append and "AI 产品" in lib.settings["directions"])
             self.directory = folder
             self.previous = snap["previous"]
         self.seen.update(i["event_id"] for i in self.pool)
+
+    def _backfill(self, coverage):
+        # 只在真实常规频道完成后补查。上次回查的局部缺口不会伪装成连续游标。
+        if not any(c["channel"] == "HF Papers 日榜" for c in coverage):
+            return [], []
+        task = self.task
+        with task.transaction() as (db, _, _):
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='publication_scans'").fetchone():
+                after = (task.clock().date() - timedelta(days=6)).isoformat()
+                if db.execute("SELECT 1 FROM publication_scans WHERE day>=? AND targeted=0 AND "
+                              "json_extract(body,'$.channel') LIKE '回查 · %' AND "
+                              "json_extract(body,'$.status')<>'failed' LIMIT 1", (after,)).fetchone():
+                    return [], []
+        task.update(stage="补查近一个月的公开资料", message="")
+        return collect.backfill(now=task.clock(), cursors=self.cursors, progress=task.progress,
+                                cancelled=task.cancelled)
 
     def scan(self, queries):
         task = self.task
         task.update(stage="补搜公开来源" if queries else "采集公开来源", message="")
         batch, coverage = collect.fetch(now=task.clock(), cursors=self.cursors,
                                         queries=queries, progress=task.progress, cancelled=task.cancelled)
+        if not queries and not task.cancelled():
+            extra, more = self._backfill(coverage)
+            batch = batch + extra
+            coverage = coverage + more
         rows, skipped = artifacts.prepare(batch, task.clock())
         if skipped:
             task.warning(f"{skipped} 条候选缺少有效出处或元数据，已跳过。")
@@ -123,8 +163,8 @@ class Editor:
             with TemporaryDirectory(prefix="dawn-evidence-") as root:
                 temp = Path(root).resolve()
                 refs, assets = evidence.verify(item, temp, cancelled=task.cancelled)
-                if not refs:
-                    raise ValueError("未能核实原文。")
+                if not refs or not _eligible(item, task.clock()):
+                    raise ValueError("未能核实原文或不在本期范围。")
                 if item["material"] == "paper" and not assets:
                     raise ValueError("缺少可用的 PDF。")
                 with task.transaction(write=True) as (db, directory, _):
@@ -149,7 +189,10 @@ class Editor:
         # 同时检查产品权益的原始消息和状态更新，避免大量故障公告挤掉产品消息。
         news = [i for i in pending if not i["source_id"].endswith("Status")]
         status = [i for i in pending if i["source_id"].endswith("Status")]
-        pending = news[:4] + status[:3]
+        originals = [i for i in news if i["source_id"] == "X"]
+        official = [i for i in news if i["source_id"] != "X"]
+        # 官方发布日志可复用采集刚读取的正文，避免再次联网。
+        pending = originals[:4] + official[:8] + status[:3]
         if pending:
             task.update(stage="核对产品公告", message="", total=task.job["total"] + len(pending))
             for item in pending:
@@ -203,10 +246,19 @@ class Editor:
 
     def compose(self, items):
         task = self.task
-        for offset in range(0, len(items), BATCH_SIZE):
-            if not task.remaining and not any(i["kind"] == "brief" for i in items[offset:]):
+        pending = list(items)
+        while pending:
+            batch = []
+            need = task.remaining
+            while pending and len(batch) < BATCH_SIZE:
+                item = pending.pop(0)
+                if item["kind"] == "brief":
+                    batch.append(item)
+                elif need:
+                    batch.append(item)
+                    need -= 1
+            if not batch:
                 break
-            batch = items[offset:offset + BATCH_SIZE]
             checked = []
             task.update(stage="核验原文", message="", total=task.job["total"] + sum(
                 not artifacts.reusable(self.directory, i) for i in batch))
@@ -234,7 +286,13 @@ class Editor:
         self.context["target"] = self.task.remaining
         rows = [c for c in self.pool if c["event_id"] not in self.attempted
                 and (self.task.remaining or c["kind"] == "brief")]
-        return ai.rank(rows, self.context)
+        ranked = ai.rank(rows, self.context)
+        if self.context["topic"]:
+            for alias in _queries(self.context)[1:]:
+                known = {c["event_id"] for c in ranked}
+                ranked.extend(c for c in ai.rank(rows, dict(self.context, topic=alias))
+                              if c["event_id"] not in known)
+        return ranked
 
     def select(self):
         task = self.task
@@ -255,10 +313,13 @@ class Editor:
         for chosen in result["selected"]:
             item = by_id[chosen["event_id"]]
             items.append(dict(item, direction=chosen.get("direction") or item["direction"]))
-        if not self.model_failed:
-            items.extend(by_id[k] for k in result.get("alternates", []) if k in by_id)
         self.attempted.update(by_id)
         self.compose(items)
+        for key in result.get("alternates", []):
+            if self.model_failed or not task.remaining:
+                break
+            if key in by_id:
+                self.compose([by_id[key]])
         self.read()
 
     def run(self):
@@ -287,7 +348,7 @@ class Editor:
                 self.queries = empty.get("queries")
                 self.model_failed = empty["outcome"] == "fallback"
             if not self.model_failed:
-                terms = self.queries or _queries(self.context)
+                terms = _queries(self.context) if self.context["topic"] else self.queries or _queries(self.context)
                 if terms:
                     self.scan(terms[:3])
                     self.select()

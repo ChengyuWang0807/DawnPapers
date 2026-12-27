@@ -175,6 +175,7 @@ def select(candidates, context, *, progress, cancelled, runner=None) -> dict:
     if not items and not slots["regular"]:
         return _empty("no_match", reason="没有可选短讯。")
     progress(f"正在比较 {len(items)} 条候选" if items else "正在拟定补搜词")
+    usage = {}
     try:
         raw, usage = _call(runner, _SELECT, check.SELECT,
                            _selection_input(items.values(), context, ready), cancelled)
@@ -183,6 +184,8 @@ def select(candidates, context, *, progress, cancelled, runner=None) -> dict:
         return _empty("fallback", warning=_CANCEL)
     except _FAILURES:
         result = _empty("fallback", warning=_FAILURE)
+        if usage:
+            result["usage"] = usage
         if cancelled():
             return _empty("fallback", warning=_CANCEL)
         for key, c in items.items():

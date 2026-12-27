@@ -185,9 +185,11 @@ class Jobs:
                     raise SetupError("not_found")
                 return _public(job)
             issue = reading.read_issue(db, directory, today) if today in lib.issue_days else None
-            prepared = _has_draft(db, today)
-            if job and job["day"] > today and job["status"] != "running":
+            from . import publication
+            prepared = publication.draft_count(db, today)
+            if job and job["day"] != today and job["status"] != "running":
                 job = _load(db, day=today)
+                _recover(job, directory, epoch)
             from . import timing
             schedule = timing.describe(self, lib.settings, timing.preferences(db))
             result = dict(today=today, revision=issue["revision"] if issue else 0, job=_public(job),
@@ -196,8 +198,14 @@ class Jobs:
 
     def submit(self, body, *, wait=False, topic="", batch=None, automatic_key="", draft=False, attempt=1):
         _validate(body)
-        if not isinstance(topic, str) or len(topic) > 240 or (topic and body["action"] != "append"):
+        if not isinstance(topic, str) or len(topic) > 80 or (topic and body["action"] != "append"):
             raise SetupError("invalid_input")
+        if topic:
+            from .lookup import _queries
+            try:
+                _queries(topic)
+            except ValueError as exc:
+                raise SetupError("invalid_input", "请用 80 字以内的公开技术主题词。不要包含网址或私人信息。") from exc
         if batch is not None and (type(batch) is not int or not 1 <= batch <= 15):
             raise SetupError("invalid_input")
         if not draft and body["day"] == self.today():
@@ -251,8 +259,10 @@ class Jobs:
                             job.update(attempt=job["attempt"] + 1, warnings=[], reason="", message="",
                                        checked=0, total=0, found=0, coverage=[])
                 elif last and last["status"] == "running":
-                    if (last["action"], last["day"], last["topic"], last["draft"]) != (
-                            body["action"], body["day"], topic, draft):
+                    equivalent = (last["action"], last["day"], last["topic"], last["draft"]) == (
+                        body["action"], body["day"], topic, draft)
+                    requested = batch or lib.settings["append_count"]
+                    if not equivalent or (body["action"] == "append" and last["target"] != requested):
                         raise SetupError("operation_conflict", "该资料库已有任务运行中。")
                     job, start = last, False
                 else:
@@ -317,11 +327,6 @@ class Jobs:
             raise SetupError("operation_conflict", "自动运行已关闭。")
         if not (lib.settings["directions"] or job["topic"]):
             raise SetupError("operation_conflict", "日常推荐已暂停，可在设置中开启方向。")
-
-
-def _has_draft(db, day):
-    from . import publication
-    return publication.draft_count(db, day)
 
 
 class Task:

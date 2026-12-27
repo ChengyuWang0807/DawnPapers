@@ -1,0 +1,4 @@
+interface:
+  display_name: "朝闻道"
+  short_description: "阅读本地 AI 技术日报，检索论文原文，按明确要求追加或保存长期研究偏好"
+  default_prompt: "用 $dawn-papers 帮我看看这一期有哪些值得读的进展。"

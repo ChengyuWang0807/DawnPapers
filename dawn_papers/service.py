@@ -70,6 +70,15 @@ def _issue_with_feedback(db, directory, day):
         values = feedback.read_feedback(db, [card["card_id"] for card in issue["cards"]])
         if values:
             issue["feedback"] = values
+        parents = [c["follow_up_to"] for c in issue["cards"] if c.get("follow_up_to")]
+        if parents:
+            dates = dict(db.execute("""
+                SELECT json_extract(c.value, '$.card_id'),day FROM issues, json_each(issues.body,'$.cards') c
+                WHERE json_extract(c.value,'$.card_id') IN (SELECT value FROM json_each(?))
+            """, (json.dumps(parents),)))
+            for card in issue["cards"]:
+                if card.get("follow_up_to") in dates:
+                    card["follow_up_day"] = dates[card["follow_up_to"]]
     return issue
 
 

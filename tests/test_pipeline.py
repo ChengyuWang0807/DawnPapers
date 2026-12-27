@@ -126,7 +126,12 @@ class PipelineTests(TempLibrary):
         self.assertIn("paper-", report_path.read_text("utf-8"))
         metadata = self.service.read(catalog.sources, self.day, self.epoch, allow_empty=True)
         self.assertEqual(sum(s["count"] for s in metadata["sources"]), 13)
-        self.assertEqual(len(metadata["leads"]), 1)
+        self.assertEqual(len(metadata["leads"]), 0)  # 本组公告原文全部可核验
+        pending = artifacts.identify(dict(batch(1, "线索", "product", "brief")[0], source_id="X"))
+        with store.open_library(self.folder, writable=True) as (db, _):
+            publication.remember(db, self.day, [pending], [])
+        directory = self.service.read(catalog.sources, self.day, self.epoch, allow_empty=True)
+        self.assertEqual([c["phase"] for c in directory["leads"]], ["原文待核"])
         self.assertEqual(len(list(self.folder.rglob("*.pdf"))), 10)
 
     def test_check_updates_does_not_reset_append_or_fill_again(self):

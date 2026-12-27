@@ -46,6 +46,9 @@ def register(commands):
         else:
             p.add_argument("--topic", default="", help="本次临时主题，可以跨方向")
         p.add_argument("--count", type=_number, default=5 if name == "lookup" else None)
+    legacy = commands.add_parser("import-feedback", help="预览旧试刊标记，仅 --apply 写入同编号未标记字段")
+    legacy.add_argument("file", type=Path)
+    legacy.add_argument("--apply", action="store_true")
     preference = commands.add_parser("preference", help="查看、设置或清空本库长期研究偏好")
     changes = preference.add_mutually_exclusive_group()
     changes.add_argument("--set", metavar="TEXT", help="明确替换本库长期偏好，- 从标准输入读取")
@@ -123,6 +126,9 @@ def execute(args):
     epoch = state["library_epoch"]
     if cmd == "status":
         return dict(state="ready", days=state["issue_days"], **manager.status(epoch))
+    if cmd == "import-feedback":
+        from .legacy import import_feedback
+        return import_feedback(manager, epoch, args.file, apply=args.apply)
     if cmd == "preference":
         if args.clear or args.set is not None:
             value = "" if args.clear else (sys.stdin.read().strip() if args.set == "-" else args.set.strip())
