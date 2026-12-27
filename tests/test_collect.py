@@ -130,6 +130,37 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(fetch(cancelled=lambda: True), ([], []))
             network.assert_not_called()
 
+    def test_targeted_products_use_fixed_urls_only_and_respect_boundaries(self):
+        data = {"entries": [
+            dict(lang="zh-CN", type="event", title="重置公告", published="2026-06-11",
+                 product="Codex", source=POST),
+            dict(lang="zh-CN", type="event", title="重置公告", published="2026-06-11",
+                 product="Other", source=POST.replace("0001", "0002")),
+            dict(lang="zh-CN", type="event", title="重置公告", published="2026-04-01",
+                 product="Codex", source=POST.replace("0001", "0003"))]}
+        def get(url, stop, **kwargs):
+            if "resetnow.ai" in url:
+                return json.dumps(data).encode()
+            raise TimeoutError
+
+        with patch.dict(updates._CACHE, clear=True), patch.object(net, "get", side_effect=get) as network:
+            rows, reports = fetch(["Codex额度重置", "Codex usage reset"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["url"], POST)
+        self.assertTrue(all(r["covered"] is None for r in reports))
+        urls = [call.args[0] for call in network.call_args_list]
+        self.assertEqual(len(urls), len(set(urls)))
+        self.assertTrue(all("?" not in url and "github.com" not in url for url in urls))
+        self.assertTrue(all("Antigravity" not in r["channel"] for r in reports))
+
+    def test_safe_aliases_never_dispatch_settings_or_general_scan(self):
+        with patch.object(net, "get") as network:
+            self.assertEqual(fetch(["我喜欢搜广推", "优先模型训推", "我的账号 Codex额度重置"]), ([], []))
+            network.assert_not_called()
+        feeds = list(collect._sources(["搜广推"]))
+        self.assertEqual(len([f for f in feeds if "HF Papers" in f.channel]), 3)
+        self.assertTrue(all(f.snapshot and f.channel.startswith("定向") for f in feeds))
+
     def test_release_truncation_and_actual_publication_time(self):
         repo = "openai/codex"
         source = next(x for x in collect._sources([]) if repo in x.channel)
