@@ -97,7 +97,7 @@ window.fetch = async (path, options) => {
       {today:sample.issue.day, revision:sample.ready.issue_days?.length ? 1 : 0, job:null, prepared:0,
        next_run:null, schedule_status:null});
     if (result === "timeout") throw new DOMException("timeout", "TimeoutError");
-    return Response.json(result, {status:result.code ? 409 : 200});
+    return Response.json(result, {status:result.code==="invalid_input" ? 422 : result.code ? 409 : 200});
   }
   calls.push({path, method, data: body && JSON.parse(body), token: headers?.["X-Session-Token"]});
   const result = responses.shift();

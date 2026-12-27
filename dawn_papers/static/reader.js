@@ -57,10 +57,13 @@ function dialog(id, heading) {
   return box;
 }
 
+function locationLabel(item) {
+  return [item.source_id, item.version, item.pdf && "第 " + item.page + " 页", item.section].filter(Boolean).join(" · ");
+}
+
 function showProof(item) {
   const box = dialog("proof", "原文依据");
-  const location = [item.source_id, item.version, item.pdf && "第 " + item.page + " 页", item.section];
-  box.append(node("h2", "", location.filter(Boolean).join(" · ")), node("p", "", item.excerpt));
+  box.append(node("h2", "", locationLabel(item)), node("p", "", item.excerpt));
   const actions = node("div", "actions");
   box.append(actions);
   if (item.pdf) {
@@ -80,6 +83,40 @@ function showProof(item) {
   box.showModal();
 }
 
+// 数字跳转与展开核对共用同一套事件、版本和页码约束。
+function proofItem(card, evidence, id) {
+  const item = evidence.get(id);
+  if (!item || !card.evidence_ids.includes(id) || !card.event_ids.includes(item.event_id)) return;
+  if (item.asset_id || item.page != null || item.preview_id) {
+    const primary = evidence.get(card.evidence_ids[0]);
+    if (!item.pdf || !Number.isSafeInteger(item.page) || item.page < 1 ||
+        (primary?.version && primary.asset_id === item.asset_id && item.version !== primary.version)) {
+      return {...item, pdf:null, preview:null, warning:"本地原页不可核实，请查阅原文。"};
+    }
+  }
+  return item;
+}
+
+function proofList(card, evidence) {
+  const list = node("details", "credits proof-list");
+  list.append(node("summary", "", "核对原文"));
+  for (const id of new Set(card.evidence_ids)) {
+    const item = proofItem(card, evidence, id);
+    if (!item) continue;
+    const row = node("div", "proof-row");
+    row.append(node("strong", "", locationLabel(item)), node("p", "", item.excerpt));
+    if (item.warning) row.append(node("p", "muted", item.warning));
+    if (item.pdf) {
+      row.append(link("PDF 第 " + item.page + " 页 ↗", item.pdf + "#page=" + item.page));
+      if (item.preview) row.append(button("查看证据图", "", () => showProof(item)));
+    }
+    if (original(item)) row.append(link("原文 ↗", original(item)));
+    list.append(row);
+  }
+  if (list.childElementCount === 1) list.append(node("p", "muted", "暂无可核对的原文片段。"));
+  return list;
+}
+
 // 只绑定指定字段中唯一、互不重叠、能追溯到本卡事件的数字。
 function annotated(tag, card, field, evidence) {
   const el = node(tag, field);
@@ -88,14 +125,9 @@ function annotated(tag, card, field, evidence) {
   for (const claim of card.claims ?? []) {
     if (claim.field !== field || !/\d/.test(claim.text)) continue;
     const start = text.indexOf(claim.text);
-    const item = evidence.get(claim.evidence_id);
-    if (start < 0 || start !== text.lastIndexOf(claim.text) || !item) continue;
-    if (!card.evidence_ids.includes(item.evidence_id) || !card.event_ids.includes(item.event_id)) continue;
-    if (item.asset_id || item.page != null || item.preview_id) {
-      if (!item.pdf || !Number.isSafeInteger(item.page) || item.page < 1) continue;
-      const primary = evidence.get(card.evidence_ids[0]);
-      if (primary?.asset_id === item.asset_id && primary.version && item.version !== primary.version) continue;
-    } else if (!original(item) || !item.excerpt) continue;
+    const item = proofItem(card, evidence, claim.evidence_id);
+    if (start < 0 || start !== text.lastIndexOf(claim.text) || !item || item.warning) continue;
+    if (!item.pdf && (!original(item) || !item.excerpt)) continue;
     matches.push({ start, end: start + claim.text.length, item });
   }
   let offset = 0;
@@ -125,7 +157,7 @@ function dateLabel(card, day) {
   return beijing.format(date).replace("/", ".");
 }
 
-function cardInfo(card, day, evidence) {
+function cardInfo(card, day, evidence, previous) {
   const brief = card.kind === "brief";
   const source = evidence.get(card.evidence_ids[0]);
   const url = original(source);
@@ -136,8 +168,8 @@ function cardInfo(card, day, evidence) {
   meta.append(node("strong", "", card.direction), url ? link((release ? "GitHub" : card.source_id) + " ↗", url)
     : node("span", "", card.source_id), node("span", "", dateLabel(card, day)));
   if (brief) meta.append(node("span", "", [card.publisher, card.phase].filter(Boolean).join(" · ")));
-  if (card.follow_up_to) meta.append(node("strong", "", "后续进展"));
-
+  if (card.follow_up_to) meta.append(node("strong", "follow-up", "后续进展"));
+  if (previous) meta.append(button("查看原卡", "see-original", previous));
 
   function references() {
     const refs = node("div", "references");
@@ -145,16 +177,18 @@ function cardInfo(card, day, evidence) {
     if (url && !source?.pdf) refs.append(link(card.source_id === "GitHub Releases" ? "发布记录 ↗" : "原文 ↗", url));
     return refs;
   }
-  function expand(event) {
+  function expand(event, prior = false) {
     event?.currentTarget.focus({ preventScroll: true });
-    const box = dialog("detail", "深入总结");
-    box.append(meta.cloneNode(true), node("h2", "", card.original_title || name),
+    const box = prior ? dialog("previous", "原卡 · " + day) : dialog("detail", "深入总结");
+    const info = meta.cloneNode(true);
+    if (previous) info.querySelector(".see-original").onclick = previous;
+    box.append(info, node("h2", "", card.original_title || name),
       annotated("h3", card, "title", evidence), annotated("p", card, "summary", evidence),
       annotated("p", card, "detail", evidence));
     if (card.tags?.length) box.append(node("p", "muted", card.tags.join("　·　")));
     const refs = references();
     if (source?.pdf && url) refs.append(link("原文 ↗", url));
-    box.append(refs);
+    box.append(refs, proofList(card, evidence));
     if (card.authors?.length || card.institutions?.length) {
       const credits = node("details", "credits");
       credits.append(node("summary", "", card.authors?.length ? "作者与机构" : "发布机构"));
@@ -168,12 +202,12 @@ function cardInfo(card, day, evidence) {
   return { name, meta, references, expand };
 }
 
-function story(card, day, evidence, lead, feedback, change) {
+function story(card, day, evidence, lead, feedback, change, previous) {
   const brief = card.kind === "brief";
   const article = node("article", brief ? "brief" : lead ? "lead" : "regular");
   article.dataset.cardId = card.card_id;
   const text = node("div", "copy");
-  const { name, meta, references, expand } = cardInfo(card, day, evidence);
+  const { name, meta, references, expand } = cardInfo(card, day, evidence, previous);
   text.append(meta, node("div", name.length > 26 ? "work long" : "work", name),
     annotated("h2", card, "title", evidence), annotated("p", card, "summary", evidence));
   const actions = node("div", "actions");
@@ -304,6 +338,31 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     return [data, refs];
   }
 
+  function originalCard(card, day) {
+    const {follow_up_day: date, follow_up_to: id} = card;
+    if (!id || id === card.card_id || !days.includes(date) || date > day) return;
+    return async event => {
+      const link = event.currentTarget;
+      const key = generation;
+      link.disabled = true;
+      try {
+        const [data, refs] = issue?.day === date && root.hidden ? [issue, evidence] : await loadIssue(date);
+        if (expired || generation !== key || !link.isConnected || !link.getClientRects().length) return;
+        const old = data.cards.find(c => c.card_id === id);
+        if (!old) {
+          link.replaceWith(node("span", "muted", "原卡已不可用"));
+          return;
+        }
+        link.disabled = false;
+        link.focus({preventScroll:true});
+        cardInfo(old, date, refs).expand(null, true);
+      } catch (error) {
+        if (error.code === "stale_library") report(error);
+        else link.textContent = "重试读取原卡";
+      } finally { link.disabled = false; }
+    };
+  }
+
   async function openDetail(item) {
     const key = ++generation;
     try {
@@ -311,7 +370,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       if (generation !== key || root.hidden) return;
       const card = data.cards.find(c => c.card_id === item.card.card_id);
       if (!card) throw Error();
-      cardInfo(card, data.day, refs).expand();
+      cardInfo(card, data.day, refs, originalCard(card, data.day)).expand();
     } catch (error) {
       if (generation === key) report(error);
     }
@@ -392,8 +451,9 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       (!sources.value || card.source_id === sources.value));
     const dismissed = card => feedbackFor(card.card_id)?.interest === "dismissed";
     cards.sort((a, b) => dismissed(a) - dismissed(b));
-    const rows = cards.map((card, i) => story(card, issue.day, evidence, i === 0,
-      feedbackFor(card.card_id), updateDaily));
+    const lead = cards.find(card => card.kind === "regular" && !dismissed(card));
+    const rows = cards.map(card => story(card, issue.day, evidence, card === lead,
+      feedbackFor(card.card_id), updateDaily, originalCard(card, issue.day)));
     // 短讯独占一行，前后的普通卡各自配对。
     for (let i = 0; i < rows.length; i++) {
       if (!rows[i].classList.contains("regular")) continue;
