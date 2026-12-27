@@ -132,6 +132,11 @@ def _name(item):
 def rank(candidates, context):
     """返回新的候选列表，不截断。关闭方向只允许本次明确主题跨越。"""
     topic = (context.get("topic") or "").strip()
+    # 仅使用调用方为本次明确主题生成的同义词，选择和写卡复查时沿用相同范围。
+    aliases = context.get("topic_aliases")
+    topics = [topic] if topic else []
+    if topic and isinstance(aliases, (list, tuple)):
+        topics.extend(a.strip() for a in aliases if isinstance(a, str) and a.strip())
     enabled = context.get("directions", DIRECTIONS)
     prefs = _preferences(context.get("research_preference") or "")
     day = context.get("day")
@@ -166,7 +171,7 @@ def rank(candidates, context):
         key_text = norm(title + " " + direction + " " + " ".join(tags))
         labels = {label for _, label in main + hints} | {direction}
         text = key_text + " " + excerpt
-        if topic and not _matches(topic, text, labels):
+        if topics and not any(_matches(term, text, labels) for term in topics):
             continue
         # 排除只查主要贡献，不因举例、数据集或对照项过滤全文。
         focus = re.sub(r"以.+?(?:为例|验证|评估|测试)|(?:using|evaluated on) .*$", "", title)
