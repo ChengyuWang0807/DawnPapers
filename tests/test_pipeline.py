@@ -175,3 +175,90 @@ class PipelineTests(TempLibrary):
         valid, n = artifacts.prepare(rows + [old], self.clock)
         self.assertEqual((len(valid), n), (10, 1))
         self.assertIn("B", valid[0]["discovered_via"])
+
+    def test_unknown_paper_locks_real_version_and_all_links(self):
+        self.save(initial_limit=1)
+        item = dict(batch(1, "原稿", "paper")[0], version=None)
+        provisional = artifacts.identify(item)["event_id"]
+        revised = artifacts.identify(dict(item, version="v2"))["event_id"]
+
+        def lock_revision(row, folder, **options):
+            refs, files = verify(row, folder)
+            row["version"] = refs[0]["version"] = "v2"
+            refs[0]["url"] = row["url"] = row["url"] + "v2"
+            return refs, files
+
+        self.verify.side_effect = lock_revision
+        result = self.generate([item])
+        self.assertEqual((result["status"], result["saved"]), ("done", 1))
+        issue = self.issue()
+        self.assertNotEqual(provisional, revised)
+        self.assertEqual(issue["cards"][0]["event_ids"], [revised])
+        self.assertEqual(issue["cards"][0]["version"], "v2")
+        for ref in issue["evidence"]:
+            for field in ("event_id", "evidence_id", "asset_id", "preview_id"):
+                self.assertIn(revised, ref[field])
+            self.assertEqual(ref["version"], "v2")
+        with store.open_library(self.folder) as (db, _):
+            self.assertFalse(publication.pool(db, self.day))
+        self.assertEqual(len(list(self.folder.rglob("*.pdf"))), 1)
+        # 版本明确或榜单再次出现同一论文，不重发，也不另存第二份原文。
+        self.clock += timedelta(days=1)
+        self.day = self.clock.date().isoformat()
+        self.fetcher.return_value = ([item, dict(item, version="v2")], [report()])
+        new = self.manager.submit(self.request("today"), wait=True)
+        self.assertEqual(new["saved"], 0)
+        self.assertEqual(len(list(self.folder.rglob("*.pdf"))), 1)
+
+    def test_prior_release_skipped_before_prompt_and_newer_links_back(self):
+        self.save(initial_limit=1)
+        first = dict(batch(1)[0], material="release", version="2.2.0")
+        self.assertEqual(self.generate([first])["saved"], 1)
+        card = self.issue()["cards"][0]
+        self.clock += timedelta(days=1)
+        previous, self.day = self.day, self.clock.date().isoformat()
+        self.fetcher.return_value = ([
+            dict(first, version="2.1.0", event_at="2026-07-11T00:00:00Z", original_title="Agent 旧版"),
+            dict(first, version="2.3.0", event_at="2026-07-12T23:00:00Z", original_title="Agent 新版"),
+        ], [report()])
+
+        def changed(row, folder, **options):
+            refs, files = verify(row, folder)
+            refs[0]["excerpt"] = "新增跨任务检索。"
+            return refs, files
+
+        self.verify.side_effect = changed
+        self.model.reset_mock()
+        result = self.manager.submit(self.request("tomorrow"), wait=True)
+        self.assertEqual(result["saved"], 1)
+        self.assertNotIn("旧版", self.model.call_args_list[0].args[0])
+        card2 = self.issue()["cards"][0]
+        self.assertEqual(card2["follow_up_to"], card["card_id"])
+        self.assertEqual(card2["follow_up_day"], previous)
+
+    def test_local_alias_from_chinese_request_including_papers_only(self):
+        self.save(directions=[])
+        title = "Retrieval Augmented Generation"
+        paper = dict(batch(1, material="paper")[0], original_title=title)
+        blog = dict(batch(1)[0], original_title=title)
+        self.fetcher.return_value = ([blog, paper], [report()])
+        result = self.manager.submit(self.request("topic", "append"), topic="查一下检索增强生成论文",
+                                     batch=1, wait=True)
+        self.assertEqual(result["saved"], 1)
+        self.assertEqual(self.issue()["cards"][0]["source_id"], "arXiv")
+        self.assertEqual(self.fetcher.call_args.kwargs["queries"],
+                         ["检索增强生成", "retrieval augmented generation"])
+
+    def test_first_scan_and_weekly_recheck_keep_partial_window(self):
+        self.save(initial_limit=1)
+        self.fetcher.return_value = (batch(7), [dict(report(), channel="HF Papers 日榜")])
+        with patch.object(pipeline.collect, "backfill", return_value=([], [
+                dict(report("partial"), channel="回查 · HF Papers 月榜")])) as check:
+            for n in (0, 1, 6, 7):
+                self.clock = self.clock.replace(day=12 + n)
+                self.day = self.clock.date().isoformat()
+                result = self.manager.submit(self.request(f"run{n}"), wait=True)
+                self.assertEqual(result["saved"], 1)
+                with store.open_library(self.folder) as (db, _):
+                    self.assertNotIn("回查 · HF Papers 月榜", publication.snapshot(db, self.day)["cursors"])
+            self.assertEqual(check.call_count, 2)

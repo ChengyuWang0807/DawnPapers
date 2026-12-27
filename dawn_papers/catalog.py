@@ -34,7 +34,7 @@ def storage(db, directory, key):
 def sources(db, directory, day):
     from . import jobs, publication
 
-    entries, coverage, leads = {}, {}, []
+    entries, coverage, leads = {}, [], []
 
     def entry(key):
         return entries.setdefault(key, dict(source_id=key, count=0, total=0, publishers=set(),
@@ -55,14 +55,12 @@ def sources(db, directory, day):
             if date == day:
                 record["channels"].update(card.get("discovered_via", []))
         if date == day:
-            for row in issue["coverage"]:
-                coverage[row["channel"]] = row
+            coverage = issue["coverage"]
 
     job = jobs._load(db, day=day)
-    for row in (job or {}).get("coverage", []):
-        coverage[row["channel"]] = row
+    coverage = publication._coverage(coverage, (job or {}).get("coverage", []))
     priorities = ["unknown", "empty", "unchanged", "complete", "partial", "failed"]
-    for row in coverage.values():
+    for row in coverage:
         record = entry(row.get("source_id") or row["channel"])
         record["channels"].add(row["channel"])
         status = row.get("status", "unknown")
@@ -81,4 +79,4 @@ def sources(db, directory, day):
         for key in ("channels", "publishers"):
             record[key] = sorted(record[key])
     ordered = sorted(entries.values(), key=lambda s: (-s["count"], -s["total"], s["source_id"]))
-    return dict(day=day, sources=ordered, coverage=list(coverage.values()), leads=leads)
+    return dict(day=day, sources=ordered, coverage=coverage, leads=leads)

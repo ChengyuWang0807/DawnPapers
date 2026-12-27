@@ -5,9 +5,9 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from uuid import uuid4
+from hashlib import sha256
 
-from . import jobs, schedule, timing, windows_tasks
+from . import jobs, schedule, timing
 from .service import SetupError
 
 
@@ -43,7 +43,8 @@ def _notify(manager, epoch, day, notify):
         return
     with manager.library(epoch, writable=True) as (db, _, lib):
         if (not manager.service.official or day not in lib.issue_days or not lib.settings["notify"]
-                or not lib.settings["auto_run"] or not lib.settings["directions"]):
+                or not lib.settings["auto_run"] or not lib.settings["directions"]
+                or not timing._installed(manager.service.config_dir).get("enabled")):
             return
         db.execute("CREATE TABLE IF NOT EXISTS notified(day TEXT PRIMARY KEY)")
         if not db.execute("SELECT 1 FROM notified WHERE day=?", (day,)).fetchone():
@@ -91,7 +92,9 @@ def _process(manager, epoch, stage):
         issue = jobs.reading.read_issue(db, directory, day) if day in lib.issue_days else None
         revision = issue["revision"] if issue else 0
         attempt = previous["attempt"] if previous else 0
-    request = dict(library_epoch=epoch, request_id="scheduled-" + uuid4().hex)
+    # 同阶段同次尝试使用稳定请求号，避免多个登录、唤起检查并发领取。
+    fingerprint = sha256(f"{key}:{attempt + 1}:{int(draft)}".encode()).hexdigest()
+    request = dict(library_epoch=epoch, request_id="scheduled-" + fingerprint)
     if previous and previous["job_id"] == last["job_id"] and previous["draft"] == draft:
         return manager.control(previous["job_id"], "retry", request, wait=True)
     return manager.submit(dict(request, day=day, action="generate", revision=revision),
@@ -117,7 +120,7 @@ def check_due(manager, *, notify=_notice):
             job = _process(manager, epoch, stage)
             if job:
                 results.append(job)
-            if stage["stage"] == "morning":
+            if stage["stage"] == "morning" and job and job["status"] == "done":
                 _notify(manager, epoch, stage["day"], notify)
     except SetupError as exc:
         if exc.status not in (409, 503):

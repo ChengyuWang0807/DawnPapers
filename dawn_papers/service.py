@@ -161,10 +161,17 @@ class SetupService:
             raise SetupError("unavailable")
         return _ready(location, library), location
 
+    def _read_lock(self):
+        # 当前服务与独立 CLI/已启用调度共用读取边界，避免把正常的写入日志误报为断电。
+        if (self.config_dir / "write.lock").is_file():
+            return store.write_lock(self.config_dir)
+        return nullcontext()
+
     def bootstrap(self):
         with self.lock:
             try:
-                state, _ = self._current()
+                with self._read_lock():
+                    state, _ = self._current()
                 return state
             except (SetupError, *STORAGE_ERRORS):
                 message = ERRORS["unavailable"][1]
@@ -237,12 +244,13 @@ class SetupService:
     def read(self, lookup, key, epoch, *, allow_empty=False):
         with self.lock:
             try:
-                location = self._active_location(epoch)
-                directory = Path(location["path"])
-                with store.open_library(directory) as (db, library):
-                    if library.library_id != location["library_id"]:
-                        raise SetupError("unavailable")
-                    result = lookup(db, directory, key) if allow_empty or library.issue_days else None
+                with self._read_lock():
+                    location = self._active_location(epoch)
+                    directory = Path(location["path"])
+                    with store.open_library(directory) as (db, library):
+                        if library.library_id != location["library_id"]:
+                            raise SetupError("unavailable")
+                        result = lookup(db, directory, key) if allow_empty or library.issue_days else None
             except STORAGE_ERRORS as exc:
                 raise SetupError("unavailable") from exc
         if result is None:

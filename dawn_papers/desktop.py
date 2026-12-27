@@ -178,7 +178,7 @@ def _busy(port):
     if status != 200:
         return True
     state = json.loads(body)
-    if state["state"] == "unconfigured":
+    if state["state"] in ("unconfigured", "unavailable"):
         return False
     if state["state"] != "ready":
         return True
@@ -187,7 +187,7 @@ def _busy(port):
     if status != 200:
         return True
     job = json.loads(body)["job"]
-    return job is not None and job["status"] not in ("done", "cancelled", "failed")
+    return job is not None and job["status"] not in ("done", "cancelled", "failed", "retry_wait")
 
 
 def _controls(app, server, folder, secret, port):

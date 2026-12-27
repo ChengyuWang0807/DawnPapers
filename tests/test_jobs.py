@@ -162,6 +162,10 @@ class JobTests(TempLibrary):
         with self.assertRaises(service.SetupError):
             self.manager.submit(self.request(), wait=True, automatic_key="morning")
         self.service.official = True
+        with self.assertRaises(service.SetupError):
+            self.manager.submit(self.request(), wait=True, automatic_key="morning")
+        from dawn_papers import timing
+        timing._remember(self.config, {"enabled": True})
         def change(task):
             self.save(auto_run=False)
             task.update(saved=5)

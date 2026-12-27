@@ -52,7 +52,7 @@ def serve(port, open_browser, directory=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="dawn-papers", description="朝闻道 · 本机工具")
+    parser = argparse.ArgumentParser(prog="dawn-papers", allow_abbrev=False, description="朝闻道 · 本机工具")
     from . import commands as actions, service
     parser.add_argument("--config", type=Path, help="使用独立体验配置，禁止实际 Windows 计划")
     commands = parser.add_subparsers(dest="command")

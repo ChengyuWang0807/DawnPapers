@@ -138,3 +138,50 @@ class DueTests(TempLibrary):
         self.assertEqual(len(self.due()), 1)
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.calls[0][0], self.manager.today())
+
+    def test_pending_has_actual_retry_time_and_can_be_cancelled(self):
+        self.manager.worker = lambda task: ("failed", "服务暂不可用")
+        first = self.due()[0]
+        self.assertEqual(first["status"], "retry_wait")
+        self.assertEqual(first["next_retry_at"], (self.clock + timedelta(minutes=15)).isoformat())
+        self.assertEqual(self.manager.status(self.epoch)["job"]["next_retry_at"], first["next_retry_at"])
+        cancelled = self.control(first["job_id"], op="cancel")
+        self.assertNotIn("next_retry_at", cancelled)
+        self.clock += timedelta(minutes=40)
+        self.assertFalse(self.due())
+        self.assertEqual(self.manager.status(self.epoch)["job"]["status"], "cancelled")
+
+    def test_disable_plan_while_worker_is_busy_prevents_publication(self):
+        def withdraw(task):
+            self.apply("remove")
+            return self.issue(task)
+        self.manager.worker = withdraw
+        result = self.due()
+        self.assertEqual(result[0]["status"], "cancelled")
+        self.assertFalse(self.manager.bootstrap()["issue_days"])
+        self.assertEqual(self.notices, [])
+
+    def test_fast_retry_and_final_failure_get_finite_status(self):
+        self.apply("save", advanced=dict(CONFIG, retries=1, retry_minutes=6))
+        self.manager.worker = lambda task: ("failed", "服务暂不可用")
+        first = self.due()[0]
+        self.assertEqual(first["next_retry_at"], (self.clock + timedelta(minutes=6)).isoformat())
+        second = self.control(first["job_id"])
+        self.assertEqual(second["status"], "failed")
+        self.assertNotIn("next_retry_at", second)
+        self.clock += timedelta(hours=1)
+        self.assertFalse(self.due())
+
+    def test_night_retry_does_not_stay_busy_after_midnight(self):
+        self.manager.worker = lambda task: ("failed", "暂时无法完成")
+        self.clock = self.clock.replace(hour=23, minute=55)
+        self.due()
+        self.assertEqual(self.manager.status(self.epoch)["job"]["status"], "retry_wait")
+        self.clock += timedelta(minutes=6)
+        self.assertEqual(self.manager.status(self.epoch)["job"]["status"], "cancelled")
+        self.assertFalse(self.due())
+        self.manager.worker = self.issue
+        self.clock += timedelta(minutes=11)
+        result = self.due()
+        self.assertEqual(result[0]["status"], "done")
+        self.assertEqual(result[0]["saved"], 1)

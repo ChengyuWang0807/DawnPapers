@@ -5,7 +5,7 @@ import subprocess
 
 from . import ai_cli
 from . import ai_validation as check
-from .ai_rank import DIRECTIONS, rank, recent
+from .ai_rank import DIRECTIONS, _preferences, rank, recent
 
 
 _BASE = """只做中文科技日报编辑。仅按给定格式返回 JSON，不调用任何工具，不访问文件或网络。
@@ -55,6 +55,20 @@ def _for_model(item):
                 direction=item["direction"], tags=[check.clean(t, 48) for t in item["tags"][:8]])
 
 
+def _preference_summary(value):
+    """模型仅接收去除明显私密片段后的主题，排除项和轻微降权项分开。"""
+    import re
+    buckets = _preferences(check.clean(value, 1000))
+    summary = []
+    for key, title in (("exclude", "不看"), ("less", "少看"), ("like", "偏重")):
+        phrases = [s.strip()[:64] for s in buckets[key]
+                   if not re.search(r"内部|私密|机密|账号|账户|姓名|手机|个人资料|不要外发|保密|"
+                                    r"(?i:\bprivate\b|\bconfidential\b)", s)]
+        if phrases:
+            summary.append(title + " " + "、".join(phrases[:5]))
+    return "。".join(summary)[:360]
+
+
 def _selection_input(items, context, ready):
     signals = []
     for row in recent(context)[:6]:
@@ -72,7 +86,7 @@ def _selection_input(items, context, ready):
     return dict(day=context.get("day"), target=_target(context), candidates=batch,
                 directions=[d for d in DIRECTIONS if d in context.get("directions", DIRECTIONS)],
                 topic=check.clean(context.get("topic"), 140),
-                preference=check.clean(context.get("research_preference"), 360), feedback=signals)
+                preference=_preference_summary(context.get("research_preference")), feedback=signals)
 
 
 def _empty(outcome, **info):

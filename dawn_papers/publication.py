@@ -317,9 +317,14 @@ def _merge_brief(old, card, evidence, refs):
 
 
 def _coverage(old, new):
-    merged = {row["channel"]: row for row in old}
-    merged.update((row["channel"], row) for row in coverage_rows(new))
-    return list(merged.values())
+    # 断点补查和近期扫描可能在同一轮分段返回，保留各段的实际缺口。
+    merged = {}
+    for group in (old, coverage_rows(new)):
+        current = {}
+        for row in group:
+            current.setdefault(row["channel"], {})[tuple(row["requested"])] = row
+        merged.update(current)
+    return [row for spans in merged.values() for row in spans.values()]
 
 
 def _result(revision):

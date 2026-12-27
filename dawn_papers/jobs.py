@@ -180,6 +180,7 @@ class Jobs:
         with self.library(epoch) as (db, directory, lib):
             job = _load(db, key)
             _recover(job, directory, epoch)
+            self._waiting(job, lib, epoch)
             if key is not None:
                 if job is None:
                     raise SetupError("not_found")
@@ -187,14 +188,26 @@ class Jobs:
             issue = reading.read_issue(db, directory, today) if today in lib.issue_days else None
             from . import publication
             prepared = publication.draft_count(db, today)
-            if job and job["day"] != today and job["status"] != "running":
+            if job and job["day"] != today and job["status"] not in ("running", "retry_wait"):
                 job = _load(db, day=today)
                 _recover(job, directory, epoch)
+                self._waiting(job, lib, epoch)
             from . import timing
             schedule = timing.describe(self, lib.settings, timing.preferences(db))
             result = dict(today=today, revision=issue["revision"] if issue else 0, job=_public(job),
                           prepared=prepared, next_run=schedule["next_run"], schedule_status=schedule["status"])
         return result
+
+    def _waiting(self, job, lib, epoch):
+        """待重试仅是自动任务的显示状态。停用计划、换库或跨日后不锁住手动入口。"""
+        if job and job["status"] == "retry_wait":
+            try:
+                if job["epoch"] != epoch:
+                    raise SetupError("stale_library")
+                self._eligible(job, lib)
+            except SetupError:
+                job.update(status="cancelled", stage="等待已结束", reason="日期、设置或当前资料库已变化。")
+                job.pop("next_retry_at", None)
 
     def submit(self, body, *, wait=False, topic="", batch=None, automatic_key="", draft=False, attempt=1):
         _validate(body)
@@ -246,6 +259,7 @@ class Jobs:
                         raise SetupError("not_found")
                     if op == "cancel":
                         if job["status"] in ("running", "retry_wait"):
+                            job.pop("next_retry_at", None)
                             job.update(status="cancelled", stage="已停止", reason="已保留本次保存的内容。")
                             _save(db, job, self.clock)
                         start = False
@@ -274,6 +288,7 @@ class Jobs:
                     handle = _lease(directory, create=True)
                     if not handle:
                         raise SetupError("operation_conflict", "上一项任务正在结束，请稍后再试。")
+                    job.pop("next_retry_at", None)
                     job.update(status="running", stage="核对资料库", runner=uuid4().hex,
                                settings_version=lib.field_revisions)
                     _save(db, job, self.clock)
@@ -323,8 +338,11 @@ class Jobs:
             raise SetupError("operation_conflict", "日期已变化，请回到今天的日报。")
         if job["draft"] and not job["automatic"]:
             raise SetupError("invalid_input")
-        if job["automatic"] and (not self.service.official or not lib.settings["auto_run"]):
-            raise SetupError("operation_conflict", "自动运行已关闭。")
+        if job["automatic"]:
+            from . import timing
+            if (not self.service.official or not lib.settings["auto_run"]
+                    or not timing._installed(self.service.config_dir).get("enabled")):
+                raise SetupError("operation_conflict", "自动运行已关闭。")
         if not (lib.settings["directions"] or job["topic"]):
             raise SetupError("operation_conflict", "日常推荐已暂停，可在设置中开启方向。")
 
@@ -389,9 +407,18 @@ class Task:
 
     def finish(self, status, reason):
         try:
-            with self.transaction(write=True, finish=True):
+            with self.transaction(write=True, finish=True) as (db, _, lib):
+                if status == "failed" and self.job["automatic"]:
+                    from . import timing
+                    preferences = timing.preferences(db) or {}
+                    if (self.job["attempt"] <= preferences.get("retries", 2)
+                            and lib.settings["auto_run"] and lib.settings["directions"]
+                            and timing._installed(self.manager.service.config_dir).get("enabled")):
+                        later = self.clock() + timedelta(minutes=preferences.get("retry_minutes", 15))
+                        status = "retry_wait"
+                        self.job["next_retry_at"] = later.isoformat(timespec="seconds")
                 self.job.update(status=status, reason=reason, message="",
-                                stage={"failed": "未全部完成", "done": "已完成",
+                                stage={"failed": "未全部完成", "done": "已完成", "retry_wait": "等待重试",
                                        "cancelled": "已停止"}[status])
         except (Stopped, SetupError):
             # 切库或显式停止后不得写旧库。重新连接时由进程锁判定能否接续。

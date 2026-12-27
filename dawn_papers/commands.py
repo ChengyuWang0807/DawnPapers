@@ -46,6 +46,9 @@ def register(commands):
         else:
             p.add_argument("--topic", help="本次临时主题，可以跨方向")
         p.add_argument("--count", type=_number, default=5 if name == "lookup" else None)
+    recovery = commands.add_parser("verify-copy", allow_abbrev=False,
+                                   help="仅诊断当前正式库的异常退出，校验独立副本，原库无改动")
+    recovery.add_argument("output_parent", type=Path, help="已存在的库外输出目录")
     legacy = commands.add_parser("import-feedback", allow_abbrev=False,
                                  help="预览旧试刊标记，仅 --apply 写入同编号未标记字段")
     legacy.add_argument("file", type=Path)
@@ -120,6 +123,14 @@ def execute(args):
     if cmd == "scheduled":
         from .scheduled import check_due
         return {"ran": len(check_due(manager))}
+    if cmd == "verify-copy":
+        if not svc.official:
+            raise service.SetupError("forbidden", "体验配置不执行正式库诊断。")
+        location = svc._location()
+        if not location:
+            raise service.SetupError("unavailable")
+        target = svc.verify_recovery(location["library_epoch"], args.output_parent.absolute())
+        return dict(verified=str(target), message="已校验异常中止的数据库副本。未替换原件或更改关联。")
     state = manager.bootstrap()
     if state["state"] != "ready":
         if cmd == "status":

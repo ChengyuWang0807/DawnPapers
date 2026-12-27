@@ -27,7 +27,7 @@ def identify(item):
         source = "GitHub"
     elif material == "paper":
         key = re.sub(r"v[0-9]+$", "", str(key))
-        version = "v" + str(version or "1").lstrip("vV")
+        version = "v" + str(version).lstrip("vV") if version else "pending"
     elif material in ("blog", "model"):
         # 模型仓库的每次提交、博客修订日期并不独立构成新版发布。
         version = ""
@@ -63,6 +63,22 @@ def prepare(candidates, when):
         except (ValueError, TypeError, KeyError, AttributeError):
             skipped += 1
     return list(result.values()), skipped
+
+
+def verified_ids(item, refs, assets):
+    """版本在核验后才能确定。只替换内部编号，不改标题、网址、摘录或临时文件名。"""
+    if item["material"] != "paper":
+        return item, refs, assets
+    old = item["event_id"]
+    canonical = identify(item)
+    new = canonical["event_id"]
+    if old == new:
+        return item, refs, assets
+    if not item.get("version") or not all(r.get("event_id") == old for r in refs):
+        raise ValueError("缺少原文版本或证据编号有误。")
+    fields = {"event_id", "evidence_id", "asset_id", "preview_id"}
+    refs = [{k: v.replace(old, new) if k in fields else v for k, v in r.items()} for r in refs]
+    return canonical, refs, {k.replace(old, new): v for k, v in assets.items()}
 
 
 def _digest(path):
@@ -111,7 +127,13 @@ def archive(directory, folder, row, assets):
     for asset, source in sources:
         digest = _digest(source)
         suffix = source.suffix.lower()
-        name = ("paper" if suffix == ".pdf" else "evidence") + "-" + digest.hex()[:16] + suffix
+        prefix = "evidence"
+        if suffix == ".pdf":
+            title = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff]+", "-", row.get("original_title") or "").strip("-")
+            prefix = "paper-" + (title[:36].rstrip("-") or row["event_id"])
+            if re.fullmatch(r"v[0-9]{1,6}", row.get("version") or ""):
+                prefix += "-" + row["version"]
+        name = prefix + "-" + digest.hex()[:16] + suffix
         target = parent / name
         if not target.exists():
             with tempfile.NamedTemporaryFile(dir=parent, delete=False) as dest:

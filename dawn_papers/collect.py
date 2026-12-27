@@ -99,7 +99,8 @@ def _sources(queries):
 
 
 def _start(feed, now, cursors):
-    start = now - timedelta(days=feed.days)
+    # 快照发现可保留 30 天内的候选。展示区间与实际过滤窗口一致。
+    start = now - timedelta(days=30 if feed.snapshot else feed.days)
     if feed.snapshot or feed.channel.startswith("回查 · "):
         return start
     try:
@@ -179,7 +180,7 @@ def _read(feed, now, cursors, targeted, stop, window=None):
                     if dt:
                         at = datetime.fromisoformat(dt)
                         oldest = min(oldest, at) if oldest else at
-                        if at >= now or at < (now - timedelta(days=30) if feed.snapshot else start):
+                        if at >= now or at < start:
                             continue
                     elif row.get("listed_day"):
                         if not start.date().isoformat() <= row["listed_day"] <= now.date().isoformat():

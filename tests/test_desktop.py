@@ -146,15 +146,15 @@ class DesktopTests(unittest.TestCase):
     def test_stop_keeps_active_job_and_refuses_uncertain_status(self):
         from fastapi import FastAPI, Request
 
-        app = FastAPI()
-        app.get("/tasks")(lambda: None)
-        server = SimpleNamespace(should_exit=False)
         folder, key = desktop._runtime(self.config, None), secrets.token_bytes(32)
-        desktop._controls(app, server, folder, key, 1234)
-        route = next(r for r in app.routes if r.path == desktop._STOP)
         proof = desktop._proof(key, folder.name, "stop").encode()
         request = Request({"type":"http", "headers":[(b"x-dawn-stop",proof)]})
-        for state, status in [("running",409), ("retry_wait",409), ("unknown",409), ("done",204)]:
+        for state, status in [("running",409), ("unknown",409), ("done",204), ("retry_wait",204)]:
+            server = SimpleNamespace(should_exit=False)
+            app = FastAPI()
+            app.get("/tasks")(lambda: None)
+            desktop._controls(app, server, folder, key, 1234)
+            route = next(r for r in app.routes if r.path == desktop._STOP)
             replies = [(200, {}, b'{"state":"ready","library_epoch":"a/1"}'),
                        (200, {}, json.dumps({"job":{"status":state}}).encode())]
             with patch.object(desktop, "_http", side_effect=replies) as http:

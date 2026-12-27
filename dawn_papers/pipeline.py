@@ -71,6 +71,15 @@ def _eligible(item, now):
         return False
 
 
+def _older(item, previous_times):
+    # 仅按已确认的时间拦截倒序版本。未定版的论文仍需核对实际修订时间。
+    if item["material"] == "paper" and not item.get("version"):
+        return False
+    prior = previous_times.get(item["work_id"])
+    stamp = item.get("event_at") or item.get("published_at")
+    return bool(stamp and prior and datetime.fromisoformat(stamp) < datetime.fromisoformat(prior))
+
+
 def _time(item):
     for field in ("event_at", "published_at", "updated_at", "listed_at", "listed_day"):
         if item.get(field):
@@ -100,19 +109,33 @@ class Editor:
         with task.transaction() as (db, folder, lib):
             snap = publication.snapshot(db, self.day)
             rows = publication.pool(db, self.day, used=snap["used"])
-            self.pool = [row for row in rows if _eligible(row, task.clock())]
-            if task.job["topic"].endswith("论文"):
+            self.used = set(snap["used"])
+            self.previous_times = snap["previous_times"]
+            self.pool = [row for row in rows if _eligible(row, task.clock()) and not _older(row, self.previous_times)]
+            terms, paper_only = [""], False
+            if task.job["topic"]:
+                from .lookup import _queries as public_queries
+                terms, paper_only = public_queries(task.job["topic"])
+            if paper_only:
                 self.pool = [row for row in self.pool if row["material"] == "paper"]
             self.cursors = snap["cursors"]
             self.original = snap["issue"]
             self.settings = lib.settings
             self.context = dict(day=self.day, directions=lib.settings["directions"],
                                 research_preference=lib.settings["research_preference"],
-                                feedback=snap["feedback"], topic=task.job["topic"].removesuffix("论文").strip(),
+                                feedback=snap["feedback"], topic=terms[0], topic_aliases=terms[1:],
                                 target=task.remaining,
                                 allow_briefs=not self.append and "AI 产品" in lib.settings["directions"])
             self.directory = folder
             self.previous = snap["previous"]
+            saved = (self.original or {}).get("cards", [])
+            if self.draft:
+                pending = publication._draft(db, self.day)["entries"]
+                saved = saved + [e["card"] for e in pending]
+                self.used.update(e for card in saved for e in card["event_ids"])
+                self.pool = [c for c in self.pool if c["event_id"] not in self.used]
+            self.brief_count = sum(c["kind"] == "brief" for c in saved)
+            self.brief_ids = {c["card_id"] for c in saved if c["kind"] == "brief"}
         self.seen.update(i["event_id"] for i in self.pool)
 
     def _backfill(self, coverage):
@@ -138,7 +161,7 @@ class Editor:
                                         queries=queries, progress=task.progress, cancelled=task.cancelled)
         if not queries and not task.cancelled():
             extra, more = self._backfill(coverage)
-            batch = batch + extra
+            batch = collect._merge(batch + extra) if extra else batch
             coverage = coverage + more
         rows, skipped = artifacts.prepare(batch, task.clock())
         if skipped:
@@ -168,6 +191,13 @@ class Editor:
                 if item["material"] == "paper" and not assets:
                     raise ValueError("缺少可用的 PDF。")
                 with task.transaction(write=True) as (db, directory, _):
+                    item, refs, assets = artifacts.verified_ids(item, refs, assets)
+                    if row["event_id"] != item["event_id"]:
+                        publication.forget_pending(db, self.day, row["event_id"])
+                    if item["event_id"] in self.used or _older(item, self.previous_times):
+                        return None
+                    if item["kind"] == "regular":
+                        self.attempted.add(item["event_id"])
                     published = artifacts.archive(directory, temp, item, assets)
                     item.update(evidence=refs, assets=published, verification="verified")
                     if not artifacts.reusable(directory, item):
@@ -180,11 +210,15 @@ class Editor:
         finally:
             task.update(checked=task.job["checked"] + 1)
 
+    def _brief_available(self, row):
+        return self.brief_count < 3 or self.previous.get(row["work_id"]) in self.brief_ids
+
     def briefs(self):
         if not self.context["allow_briefs"]:
             return
         task = self.task
-        pending = [i for i in self.pool if i.get("kind") == "brief" and not i.get("evidence")]
+        pending = [i for i in self.pool if i.get("kind") == "brief" and not i.get("evidence")
+                   and self._brief_available(i)]
         pending.sort(key=_time, reverse=True)
         # 同时检查产品权益的原始消息和状态更新，避免大量故障公告挤掉产品消息。
         news = [i for i in pending if not i["source_id"].endswith("Status")]
@@ -208,6 +242,11 @@ class Editor:
             except (KeyError, ValueError, TypeError):
                 self.failed_checks += 1
                 continue
+            try:
+                publication._validate(entry, self.day)
+            except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+                self.failed_checks += 1
+                continue
             entries.append(entry)
             cached.append(dict(item, written=written))
         with task.transaction(write=True) as (db, directory, _):
@@ -229,6 +268,8 @@ class Editor:
                                                and e["card"]["card_id"] not in before
                                                and any(c["card_id"] == e["card"]["card_id"]
                                                        for c in self.original["cards"]))
+            self.brief_count += result["briefs"]
+            self.used.update(e for entry in entries for e in entry["card"]["event_ids"])
             self.touched = True
             self.delta += result["saved"] + result["briefs"]
         if not self.draft:
@@ -253,7 +294,9 @@ class Editor:
             while pending and len(batch) < BATCH_SIZE:
                 item = pending.pop(0)
                 if item["kind"] == "brief":
-                    batch.append(item)
+                    updating = self.previous.get(item["work_id"]) in self.brief_ids
+                    if updating or self.brief_count + sum(i["kind"] == "brief" for i in batch) < 3:
+                        batch.append(item)
                 elif need:
                     batch.append(item)
                     need -= 1
@@ -286,13 +329,7 @@ class Editor:
         self.context["target"] = self.task.remaining
         rows = [c for c in self.pool if c["event_id"] not in self.attempted
                 and (self.task.remaining or c["kind"] == "brief")]
-        ranked = ai.rank(rows, self.context)
-        if self.context["topic"]:
-            for alias in _queries(self.context)[1:]:
-                known = {c["event_id"] for c in ranked}
-                ranked.extend(c for c in ai.rank(rows, dict(self.context, topic=alias))
-                              if c["event_id"] not in known)
-        return ranked
+        return ai.rank([i for i in rows if i["kind"] != "brief" or self._brief_available(i)], self.context)
 
     def select(self):
         task = self.task
