@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from .ai_cli import InvalidResult
-from .ai_rank import DIRECTIONS
+from .ai_rank import DIRECTIONS, source_text
 
 
 def require(condition):
@@ -39,11 +39,14 @@ _PRIVATE = re.compile(
 
 
 def clean(value, limit):
-    return _PRIVATE.sub(" ", value).strip()[:limit] if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    return _PRIVATE.sub(" ", source_text(value)).strip()[:limit]
 
 
 def text(value, maximum):
     require(isinstance(value, str) and 0 < len(value.strip()) <= maximum and len(value) <= maximum)
+    require(source_text(value) == value)
     require(not _PRIVATE.search(value) and not re.search(r"<[/!a-zA-Z][^>]*>|\]\s*\(", value))
     value.encode("utf-8")
     return value.strip()
