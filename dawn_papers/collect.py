@@ -1,0 +1,221 @@
+"""固定来源和临时主题检索。只交回公开元数据，按渠道报告实际覆盖。"""
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from functools import partial
+import re
+from time import monotonic
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+
+from . import _feeds as feeds
+from . import _public as net
+
+
+@dataclass(frozen=True)
+class Feed:
+    channel: str
+    source: str
+    url: str
+    parse: object
+    days: int = 3
+    snapshot: bool = False
+
+
+HF = "https://huggingface.co/api/"
+ARXIV = "https://export.arxiv.org/api/query?"
+GITHUB = "https://api.github.com/search/repositories?"
+HN = "https://hn.algolia.com/api/v1/search_by_date?"
+
+
+def _terms(queries):
+    # 入口只接收拟好的公开检索词，不转发链接、路径、账户、密钥或原始偏好。
+    for raw in queries[:3]:
+        text = net.clean(raw, 121)
+        if (0 < len(text) <= 120 and re.fullmatch(r"[\w .+#-]+", text)
+                and not re.search(r"(?i)(?:password|secret|api[_-]?key|token=|sk-|ghp_|hf_|"
+                                  r"[a-z0-9_-]{32}|\d{10}|密钥|密码)", text)):
+            yield text
+
+
+def _sources(queries):
+    if queries:
+        for n, term in enumerate(dict.fromkeys(_terms(queries)), 1):
+            prefix = f"定向 {n} · "
+            yield Feed(prefix + "HF Papers", "arXiv",
+                       HF + "papers/search?" + urlencode({"q": term, "limit": 16}), feeds.hf_papers,
+                       snapshot=True)
+            yield Feed(prefix + "arXiv", "arXiv", ARXIV + urlencode({
+                "search_query": " AND ".join("all:" + w for w in term.split()), "max_results": 16}),
+                partial(feeds.xml, source="arXiv"), snapshot=True)
+            yield Feed(prefix + "GitHub", "GitHub",
+                       GITHUB + urlencode({"q": term, "per_page": 10}), feeds.projects, snapshot=True)
+            yield Feed(prefix + "HF Models", "Hugging Face",
+                       HF + "models?" + urlencode({"search": term, "limit": 10, "full": "true"}),
+                       feeds.models, snapshot=True)
+        return
+
+    yield Feed("HF Papers 日榜", "arXiv", HF + "daily_papers?date=", feeds.hf_papers)
+    yield Feed("arXiv", "arXiv", ARXIV + urlencode({
+        "search_query": "cat:cs.AI OR cat:cs.LG OR cat:cs.CL OR cat:cs.CV OR cat:cs.RO",
+        "sortBy": "lastUpdatedDate", "sortOrder": "descending", "max_results": 60}),
+        partial(feeds.xml, source="arXiv"))
+    yield Feed("HF Papers 热榜", "arXiv", HF + "daily_papers?sort=trending&limit=30",
+               feeds.hf_papers, snapshot=True)
+    for repo in feeds.REPOS:
+        yield Feed(repo + " Atom", "GitHub Releases", f"https://github.com/{repo}/releases.atom",
+                   partial(feeds.xml, source="GitHub Releases", repo=repo), 7)
+    for host, path in (("openai.com", "/news/rss.xml"), ("deepmind.google", "/blog/rss.xml")):
+        name = feeds.BLOGS[host]
+        yield Feed(name, name, "https://" + host + path, partial(feeds.xml, source=name), 7)
+    yield Feed("HF Models 热榜", "Hugging Face", HF + "models?sort=trendingScore&limit=20&full=true",
+               feeds.models, snapshot=True)
+    yield Feed("HF Models 新发布", "Hugging Face", HF + "models?sort=createdAt&direction=-1&limit=20&full=true",
+               feeds.models)
+    yield Feed("OpenAI Status", "OpenAI Status", feeds.STATUS, feeds.incidents, 3)
+    yield Feed("Claude Status", "Claude Status", "https://status.claude.com/history.atom",
+               partial(feeds.xml, source="Claude Status"), 3)
+    yield Feed("ResetNow", "X", "https://resetnow.ai/agent/index.json", feeds.product_leads, 3, True)
+    yield Feed("Tibo Radar", "X", "https://codex-reset.com/api/timeline",
+               partial(feeds.product_leads, radar=True), 3, True)
+    yield Feed("Hacker News", "Hacker News", HN + "query=LLM&tags=story&hitsPerPage=30",
+               feeds.discussion, 7, True)
+
+
+def _start(feed, now, cursors):
+    start = now - timedelta(days=feed.days)
+    if feed.snapshot:
+        return start
+    try:
+        last = datetime.fromisoformat(cursors[feed.channel])
+        if last.tzinfo:
+            start = min(start, last.astimezone(now.tzinfo) - timedelta(days=1))
+    except (KeyError, ValueError, TypeError):
+        pass
+    return start
+
+
+def _message(exc):
+    if isinstance(exc, HTTPError):
+        return f"公开入口返回 HTTP {exc.code}"
+    if isinstance(exc, InterruptedError):
+        return "本次采集已停止或超时"
+    if isinstance(exc, OSError):
+        return "公开入口暂时不可用"
+    return "来源格式异常或响应不完整"
+
+
+def _read(feed, now, cursors, targeted, stop):
+    start = _start(feed, now, cursors)
+    daily = feed.channel == "HF Papers 日榜"
+    requested = [start.isoformat(), now.isoformat()]
+    result = dict(channel=feed.channel, source_id=feed.source, requested=requested,
+                  covered=None, gaps=[], count=0, status="failed")
+    rows = []
+    oldest = None
+    missing_date = False
+    try:
+        # 榜单按自然日分批取，停机较久时保留未查区间。
+        dates = [""]
+        if daily:
+            dates = [(now.date() - timedelta(days=i)).isoformat()
+                     for i in range(min((now.date() - start.date()).days + 1, 6))]
+        for date in dates:
+            net.check(stop)
+            data = net.get(feed.url + date, stop)
+            for row in feed.parse(data):
+                net.check(stop)
+                dt = row.get("updated_at") or row.get("event_at") or row.get("published_at")
+                if feed.channel == "HF Models 新发布":
+                    dt = row.get("published_at")
+                if date:
+                    row["list_day"] = date
+                elif not targeted:
+                    if dt:
+                        at = datetime.fromisoformat(dt)
+                        oldest = min(oldest, at) if oldest else at
+                        if at >= now or at < (now - timedelta(days=30) if feed.snapshot else start):
+                            continue
+                    elif row.get("listed_day"):
+                        if not start.date().isoformat() <= row["listed_day"] <= now.date().isoformat():
+                            continue
+                    elif not feed.snapshot:
+                        missing_date = True
+                        continue
+                row["discovered_via"] = [feed.channel]
+                row["discovered_at"] = now.isoformat()
+                rows.append(row)
+        if feed.snapshot:
+            result.update(status="complete" if rows else "empty", message="仅本次查询快照，不推进连续覆盖")
+        elif (daily and dates[-1] <= start.date().isoformat()) or (
+                not missing_date and oldest and oldest <= start):
+            result.update(status="complete" if rows else "empty", covered=requested)
+        else:
+            result.update(status="partial", gaps=[requested], message="返回范围不足，未确认完整覆盖")
+    except Exception as exc:
+        # 某个公开源失败不能抹掉已读条目，也不能推进该源进度。
+        result.update(status="partial" if rows else "failed", gaps=[requested], message=_message(exc))
+    result["count"] = len(rows)
+    return rows, result
+
+
+def _merge(rows):
+    rows = list(rows)
+    versions = {}
+    for row in rows:
+        if row["material"] == "paper" and row.get("version"):
+            key = row["external_id"]
+            versions[key] = max(versions.get(key, 0), int(row["version"][1:]))
+    found = {}
+    for row in rows:
+        identifier = row["external_id"]
+        key = row["source_id"], identifier
+        if row["material"] == "paper":
+            # 无修订号的榜单只合到最新一版，明确的历史修订各自保留。
+            key += (row.get("version") or f"v{versions.get(identifier, 0)}",)
+        elif row["material"] == "project":
+            key = row["source_id"], row["url"].casefold()
+        old = found.get(key)
+        if old is None:
+            found[key] = row
+            continue
+        # 有版本的原始条目优先于榜单和社区。别把修订时间写成首次发表。
+        if (bool(row.get("version")), bool(row.get("excerpt"))) > (
+                bool(old.get("version")), bool(old.get("excerpt"))):
+            row, old = old, row
+            found[key] = old
+        old["discovered_via"] = list(dict.fromkeys(old["discovered_via"] + row["discovered_via"]))
+        for field in ("authors", "published_at", "listed_at", "list_day", "heat"):
+            if row.get(field) and not old.get(field):
+                old[field] = row[field]
+    return list(found.values())
+
+
+def fetch(*, now, cursors, queries, progress, cancelled):
+    """有主题只做定向检索。并发限四路，结果按来源配置顺序稳定合并。"""
+    if now.tzinfo is None:
+        raise ValueError("缺少时区")
+    sources = list(_sources(queries))
+    if not sources or cancelled():
+        return [], []
+    deadline = monotonic() + 75
+
+    def stop():
+        return cancelled() or monotonic() >= deadline
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(_read, f, now, cursors or {}, bool(queries), stop): i
+                   for i, f in enumerate(sources)}
+        for future in as_completed(futures):
+            if cancelled():
+                for task in futures:
+                    task.cancel()
+                break
+            rows, report = future.result()
+            results[futures[future]] = rows, report
+            progress(f"{report['channel']} · {report.get('message') or '已查'} · {len(rows)} 条")
+    batches = [results[i] for i in sorted(results)]
+    candidates = _merge(row for rows, _ in batches for row in rows)
+    return candidates, [r for _, r in batches]
