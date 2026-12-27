@@ -129,6 +129,8 @@ class FrontendTests(unittest.TestCase):
           assert($("initial_limit").value === "10" && $("append_count").value === "5", "新库默认首批 10、每次追加 5");
           assert(document.querySelectorAll("[type=time]").length === 1, "唯一时间");
           await click("pick", sample.empty);
+          assert(!$("personal").hidden, "空目录可直接填写研究偏好");
+          input("research_preference", "新库偏好");
           assert(last().path === "/setup/pick" && last().method === "POST", "选择目录");
           assert(JSON.stringify(last().data) === JSON.stringify(sample.pick_request), "仅传代号");
           document.querySelector("#directions input").click();
@@ -146,6 +148,7 @@ class FrontendTests(unittest.TestCase):
           const create = last().data;
           assert(create.pick_id === sample.empty.pick_id && create.operation_id, "选择凭据和操作编号");
           assert(!create.settings.directions.length && !create.display_path, "全关且不传路径");
+          assert(create.settings.research_preference === "新库偏好", "新库保存偏好");
           assert(create.settings.initial_limit === 10 && create.settings.append_count === 5, "收起高级设置也能使用默认值");
           assert(!$("personal").hidden && $("notice").textContent.includes("已保存"), "进入个人设置");
           input("research_preference", "关注推理效率");
@@ -179,15 +182,96 @@ class FrontendTests(unittest.TestCase):
           await click("save", sample.errors.pick_invalid);
           assert(noSave() && !$("path").textContent, "目录变化");
           await click("pick", sample.existing);
-          assert($("options").disabled && !selected(), "原库只读");
+          assert(!$("options").disabled && !selected() && !$("personal").hidden, "可编辑且保留全关");
           $("advanced").querySelector("summary").click();
-          assert($("advanced").open && $("initial_limit").matches(":disabled") &&
-                 $("append_count").matches(":disabled"), "可展开查看已有库数量，关联前只读");
+          assert($("advanced").open && $("initial_limit").matches(":enabled") &&
+                 $("append_count").matches(":enabled"), "可直接修改已有库数量");
           assert(innerWidth <= 540 && document.documentElement.scrollWidth <= innerWidth, "窄屏不溢出");
           await click("save", sample.ready);
-          assert(!("settings" in last().data) && last().data.pick_id === sample.existing.pick_id, "原样关联");
+          assert(!("settings" in last().data) && !("changes" in last().data) &&
+                 last().data.pick_id === sample.existing.pick_id, "原样关联");
           assert(!$("advanced").open && $("initial_limit").matches(":enabled"), "关联后可编辑");
         """, width=520)
+
+    def test_switch_cancel_and_open(self):
+        self.exercise("""
+          const pref = $("research_preference");
+          input("research_preference", "原库草稿");
+          $("advanced").open = true;
+          input("append_count", "7");
+          await click("open-folder", null);
+          assert(last().path === "/setup/open" && last().method === "POST" && last().token === sessionToken &&
+                 JSON.stringify(last().data) === '{"library_epoch":"e1"}', "只传当前库代号");
+          window.confirm = () => false;
+          await click("pick");
+          assert(last().path === "/setup/open", "先保存不触发选择");
+          window.confirm = () => true;
+          for (const result of [null, {result:"current"}, sample.blocked, {code:"picker_busy"}]) {
+            await click("pick", result);
+            assert(pref.value === "原库草稿" && $("append_count").value === "7" &&
+                   $("path").textContent === sample.ready.display_path, "未更换时保留输入");
+          }
+          assert($("notice").innerText.includes("已有选择窗口"), "重复打开提示");
+          const target = {...sample.existing, display_path:"D:/B"};
+          await click("pick", target);
+          assert(!pref.value && !$("options").disabled && $("open-folder").disabled &&
+                 $("hint").textContent.includes("尚未切换") && $("save").textContent === "保存并切换",
+                 "目标设置直接编辑");
+          input("research_preference", "B 草稿");
+          await click("cancel");
+          assert(pref.value === "原库草稿" && $("advanced").open && $("append_count").value === "7" &&
+                 !$("open-folder").disabled, "取消恢复原库");
+          await click("pick", target);
+          input("research_preference", "B 草稿");
+          await click("save", sample.errors.pick_invalid);
+          assert(pref.value === "原库草稿" && $("path").textContent === sample.ready.display_path,
+                 "目标失效不回填到原库");
+          await click("pick", {...sample.empty, settings:sample.boot.defaults});
+          assert(selected() === 9 && pref.value === "" && $("append_count").value === "5", "空目录仅用目标默认值");
+          await click("save", {...sample.ready, library_epoch:"e2", settings:sample.boot.defaults});
+          assert(last().data.settings.initial_limit === 10 && last().data.settings.directions.length === 9 &&
+                 last().data.settings.research_preference === "", "不携带原库草稿");
+          assert(document.documentElement.scrollWidth <= innerWidth, "窄屏换库无溢出");
+        """, width=520, startup="responses[0] = sample.ready;")
+
+    def test_switch_retry_and_epoch(self):
+        self.exercise("""
+          const b = {...sample.existing, display_path:"D:/B",
+                     settings:{...sample.existing.settings, research_preference:"B", notify:false}};
+          const linked = {...sample.ready, settings:{...b.settings, research_preference:"新偏好"},
+                          library_epoch:"e2", display_path:b.display_path, issue_days:[sample.issue.day]};
+          window.confirm = () => true;
+          input("research_preference", "A 的草稿");
+          await click("pick", b);
+          const newer = structuredClone(sample.ready);
+          newer.settings.research_preference = "A 的另一页";
+          newer.field_revisions.research_preference++;
+          await click("save", "timeout", newer);
+          await click("cancel");
+          await click("save", sample.errors.field_conflict, newer);
+          assert(calls.at(-2).data.field_revisions.research_preference === 1 &&
+                 $("draft").textContent.includes("A 的草稿"), "取消后草稿仍带原修订号");
+          await click("discard");
+          await click("pick", b);
+          input("research_preference", "新偏好");
+          await click("save", "timeout", sample.ready);
+          const op = calls.at(-2);
+          assert(op.path === "/setup/confirm" && op.method === "POST" && op.data.pick_id === b.pick_id &&
+                 op.data.library_epoch === "e1" && !("settings" in op.data) &&
+                 JSON.stringify(op.data.changes) === '{"research_preference":"新偏好"}', "只交目标差异");
+          assert(noSave() && $("path").textContent === b.display_path && !$("restore").hidden, "核对后才能重试");
+          await click("restore");
+          await click("save", linked);
+          assert(last().data.operation_id === op.data.operation_id && $("path").textContent === "D:/B" &&
+                 !$("back-to-paper").hidden, "同号重试切换");
+          await click("open-folder", null);
+          assert(last().data.library_epoch === "e2", "打开新库");
+          await click("pick", sample.existing);
+          input("research_preference", "不应串库");
+          await click("save", "timeout", {...sample.ready, library_epoch:"e3"});
+          assert(noSave() && $("restore").hidden && !$("research_preference").value &&
+                 last().path === "/bootstrap", "代号变化禁止重放和跨库恢复");
+        """, startup="responses[0] = sample.ready;")
 
     def test_only_batch_counts(self):
         self.exercise("""

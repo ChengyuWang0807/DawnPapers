@@ -60,6 +60,9 @@ button:disabled, input:disabled { cursor: default; }
 .location { display: grid; grid-template-columns: 19% minmax(0, 1fr); align-items: baseline; }
 .chooser { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; }
 .chooser p { grid-column: 1 / -1; }
+.folder-actions { display: flex; gap: 8px; }
+#open-folder:disabled { color: var(--muted); opacity: .65; }
+#hint.pending { color: var(--red); }
 .path { overflow-wrap: anywhere; min-width: 0; }
 .path svg { flex: none; }
 #path:empty::after { content: "尚未选择文件夹"; color: var(--muted); }
@@ -126,6 +129,8 @@ footer { justify-content: flex-end; flex-wrap: wrap; padding-top: 12px; }
   .location { display: block; }
   #advanced { padding-left: 0; }
   .chooser { margin-top: 12px; gap: 0 8px; }
+  .chooser:has(#open-folder:not([hidden])) { grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
+  .folder-actions { flex-wrap: wrap; }
   #directions label { font-size: 16px; gap: 8px; }
   section { padding: 16px 0; }
   form section::before { font-size: 22px; }
