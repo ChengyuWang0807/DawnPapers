@@ -62,6 +62,62 @@ class TaskTests(unittest.TestCase):
           taskReplies.push({...state,revision:0});
         """)
 
+    def test_empty_single_long_title_briefs_and_reading_position(self):
+        self.run_reader("""
+          assert(!$("generate").hidden && !$("paper-status").hidden && !$("stories").children.length,
+                 "空库可生成");
+          const title = "UnbrokenOriginalTitle".repeat(6);
+          const first = {...sample.issue.cards[0],display_name:null,original_title:title,
+            summary:"合成样本中只改变一项参数，核对延迟和吞吐量。".repeat(12)};
+          const one = {...sample.issue,cards:[first]};
+          const generated = {...done,action:"generate",first_new_card_id:first.card_id};
+          taskReplies.push(generated,{...state,job:generated});
+          responses.push(ready,one);
+          $("generate").click(); await settle();
+          $("task-close").click();
+          const lead=find("#stories .lead");
+          assert($("stories").children.length===1 && lead.querySelector(".landscape") &&
+                 lead.querySelector(".work").innerText===title && lead.scrollWidth<=lead.clientWidth,
+                 "仅一条，无配图，长原题完整换行");
+          lead.querySelector(".expand").click();
+          assert($("detail").scrollWidth<=$("detail").clientWidth && $("detail").innerText.includes(title),
+                 "详情原题可读");
+          $("detail").close(); $("theme").click();
+          const briefs = [1,2,3].map(n=>({...sample.issue.cards[2],card_id:"b-"+n,product:"工具 "+n}));
+          const more = {...one,revision:2,cards:[first,updated.cards.at(-1),...briefs]};
+          const append = {...done,briefs:3};
+          let release;
+          const fetchMock = window.fetch;
+          window.fetch = async (path,options) => {
+            if (path.startsWith("/issues/")) await new Promise(resolve=>release=resolve);
+            return fetchMock(path,options);
+          };
+          taskReplies.push(append,{...state,revision:2,job:append});
+          responses.push(ready,more);
+          $("append").click(); await settle();
+          assert(lead.isConnected && !$("filters").hidden,"后台读取不清空原文");
+          window.scrollTo(0,100);
+          const previous=scrollY;
+          release(); await settle();
+          window.fetch=fetchMock;
+          assert(scrollY===previous && document.documentElement.classList.contains("night"),"替换时保持阅读位置与主题");
+          assert(document.querySelectorAll("#stories .brief").length===3 && !find(".brief img") &&
+                 find(".brief").innerText.includes("北京时间") && !find(".fresh"),"三个无图短讯，未主动跳走");
+          $("task-view").click(); await settle();
+          const target=find("#stories .fresh");
+          assert(target.dataset.cardId==="new" && target===document.activeElement,"定位并高亮新增");
+          target.querySelector(".expand").click(); $("detail").close();
+          assert(target.matches(".fresh") && document.documentElement.scrollWidth<=innerWidth,
+                 "查看详情后保留标记，整页无横向溢出");
+          taskReplies.push(append,{...state,revision:3,job:append});
+          responses.push(ready,"timeout");
+          $("append").click(); await settle();
+          assert(target.isConnected && !$("task-read").hidden,"刷新失败仍能阅读原刊并重查");
+        """, """
+          responses.splice(0,2,{...ready,issue_days:[]});
+          taskReplies.push({...state,revision:0});
+        """, width=390)
+
     def test_append_filter_and_view(self):
         self.run_reader("""
           $("theme").click();
