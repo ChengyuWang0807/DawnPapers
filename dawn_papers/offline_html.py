@@ -26,6 +26,8 @@ def _local(path, suffix):
 def _link(url, label, cls=""):
     if not url:
         return ""
+    if url.startswith("#"):
+        return f'<a class="{cls}" href="{escape(url)}" title="查看本页原文依据">{escape(label)}</a>'
     return (f'<a class="{cls}" href="{escape(url)}" target="_blank" '
             f'rel="noopener noreferrer">{escape(label)}</a>')
 
@@ -42,7 +44,7 @@ def _published(value, day, brief):
     return "收录于 " + day.replace("-", ".")
 
 
-def _citation(item):
+def _citation(item, ref_id):
     """返回证据段落和精确定位入口。附件降级时不猜页码。"""
     pdf = _local(item.get("pdf"), ".pdf")
     preview = _local(item.get("preview"), ".png")
@@ -64,7 +66,10 @@ def _citation(item):
     if not warning and not any(links):
         warning = "暂无可用链接。"
     note = f'<p class="warning">{escape(export_text(warning))}</p>' if warning else ""
-    return (f'<li><b>{title}</b><p>{excerpt}</p>{note}'
+    # 网页数字只定位已保存的摘录。保留单独的原文外链和论文 PDF 页码。
+    if target and target == url:
+        target = "#" + ref_id
+    return (f'<li id="{ref_id}"><b>{title}</b>{note}<p>{excerpt}</p>'
             f'<div class="links">{"".join(links)}</div></li>', target)
 
 
@@ -74,6 +79,7 @@ def _annotated(card, field, targets):
 
 def _card(card, number, day, evidence_by_id, summary_paths, previous):
     key = card["card_id"]
+    tag = anchor(key)
     targets, refs, primary = {}, [], {}
     for index, ref in enumerate(card["evidence_ids"]):
         item = evidence_by_id.get(ref)
@@ -82,7 +88,7 @@ def _card(card, number, day, evidence_by_id, summary_paths, previous):
             continue
         if index == 0:
             primary = item
-        citation, targets[ref] = _citation(item)
+        citation, targets[ref] = _citation(item, f"{tag}-ref-{index + 1}")
         refs.append(citation)
 
     brief = card["kind"] == "brief"
@@ -128,13 +134,15 @@ def _card(card, number, day, evidence_by_id, summary_paths, previous):
     cls = "work long" if len(name) > 44 else "work"
     work = f'<div class="{cls}">{escape(export_text(name, work_title=True))}</div>' if name and name != card["title"] else ""
     pdf = _link(_local(primary.get("pdf"), ".pdf"), "本地 PDF")
+    if not pdf and (card.get("material") == "paper" or card.get("source_id") == "arXiv"):
+        pdf = '<span class="warning">本地 PDF 暂不可用</span>'
     source = _link(export_url(primary.get("url")), "原文 ↗")
     note = _link(_local(summary_paths.get(key), ".md"), "Markdown 总结")
     back = ""
     if previous:
         href = previous_link(card, previous, "reports/issue.html")
         back = f'<a href="{escape(href)}">查看前文 · {previous[0]}</a>'
-    return f"""<article class="{kind}" id="{anchor(key)}">
+    return f"""<article class="{kind}" id="{tag}">
 <div class="intro"><div>
 <div class="meta"><b>{number:02}</b>{meta}</div>
 {work}<h2>{title}</h2><p>{summary}</p>

@@ -99,6 +99,31 @@ class OfflineHTMLTests(unittest.TestCase):
         self.assertEqual(len(page.attrs("details")), 3)
         self.assertEqual([a for a in page.links() if a.endswith(".md")], ["../" + p for p in self.paths.values()])
 
+    def test_web_claim_jumps_to_own_local_excerpt_even_when_two_cards_share_it(self):
+        self.card.update(kind="brief", source_id="X", evidence_ids=["post"],
+                         summary="预计 4pm PST 前进行。",
+                         claims=[dict(field="summary", text="4pm PST", evidence_id="post")])
+        self.refs["post"] = dict(event_id="e", source_id="X", url="https://example.org/post",
+                                 excerpt="Lands by 4pm PST.")
+        self.issue["cards"].append(dict(self.card, card_id="another"))
+        page = Page(self.render())
+        marks = [a for a in page.attrs("a") if a.get("class") == "claim"]
+        self.assertEqual(len(marks), 2)
+        self.assertEqual(len(set(page.links("claim"))), 2)
+        for mark, ref in zip(marks, page.attrs("li"), strict=True):
+            self.assertNotIn("target", mark)
+            self.assertEqual(mark["href"], "#" + ref["id"])
+        self.assertIn(self.refs["post"]["url"], page.links())
+        self.refs["post"]["excerpt"] = ""
+        self.assertFalse(Page(self.render()).links("claim"))
+
+    def test_missing_pdf_is_visible_before_expanding_and_before_the_excerpt(self):
+        self.refs["a"].update(pdf=None, page=None, warning="本地 PDF 缺失或无效")
+        html = self.render()
+        self.assertIn("本地 PDF 暂不可用", Page(html.split("<details>")[0]).text)
+        self.assertLess(html.index("本地 PDF 缺失或无效"), html.index("显存条件"))
+        self.assertEqual(len(Page(html).links("claim")), 1)
+
     def test_missing_and_ambiguous_locations(self):
         self.refs["a"].update(page=True, warning="未核实页码")
         self.refs["b"].update(pdf=None, preview=None, page=None, warning="原件缺失")

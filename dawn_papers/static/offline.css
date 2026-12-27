@@ -87,6 +87,7 @@ summary::marker { color: var(--red); }
 .credit + p:not(.credit) { margin-top: 1em; }
 ol { padding-left: 1.6em; }
 li { margin-top: 1.1em; padding-left: .25em; }
+li:target { scroll-margin-top: 2em; outline: 2px solid var(--red); outline-offset: .4em; }
 li::marker, .warning { color: var(--red); }
 li .links { margin-top: .25em; }
 footer { border-top: 3px double var(--ink); justify-content: space-between; gap: 1em; padding: 1.2em 0 2em; color: var(--muted); }
