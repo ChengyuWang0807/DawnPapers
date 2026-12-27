@@ -1,0 +1,181 @@
+"""单次、无会话的 Codex 调用。仅返回结构化结果及用量，不转发原始日志。"""
+
+from concurrent.futures import ThreadPoolExecutor, wait
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from time import monotonic
+
+
+class InvalidResult(ValueError):
+    """调用未完成或结果不符合约定。"""
+
+
+class Cancelled(Exception):
+    """用户已停止，丢弃本次结果。"""
+
+
+_DISABLED = (
+    "shell_tool", "unified_exec", "shell_snapshot", "view_image", "image_generation",
+    "apps", "plugins", "remote_plugin", "hooks", "memories", "multi_agent_v2",
+    "browser_use", "in_app_browser", "computer_use", "code_mode", "goals", "sleep_tool",
+    "incremental_exec_tools", "skill_mcp_dependency_install", "workspace_dependencies",
+)
+
+
+def _installed_package():
+    # 普通用户通常无权枚举 WindowsApps。用当前用户的包注册信息定位桌面版。
+    from ctypes import WinDLL, byref, c_uint32, c_wchar_p, create_unicode_buffer
+
+    api = WinDLL("kernel32")
+    family = "OpenAI.Codex_2p2nqsd0c76g0"
+    count, size = c_uint32(), c_uint32()
+    status = api.GetPackagesByPackageFamily(family, byref(count), None, byref(size), None)
+    if status != 122 or not count.value:  # ERROR_INSUFFICIENT_BUFFER
+        return
+    names = (c_wchar_p * count.value)()
+    buffer = create_unicode_buffer(size.value)
+    if api.GetPackagesByPackageFamily(family, byref(count), names, byref(size), buffer):
+        return
+    for name in names:
+        path = create_unicode_buffer(32768)
+        size = c_uint32(len(path))
+        if name and not api.GetPackagePathByFullName(name, byref(size), path):
+            yield Path(path.value) / "app/resources/codex.exe"
+
+
+def _locations(windows):
+    if windows:
+        yield Path(os.environ.get("CODEX_APP_RUNTIME_CLI_PATH", "").strip('"'))
+    found = shutil.which("codex.exe" if windows else "codex")
+    if found:
+        yield Path(found)
+    if windows:
+        local = Path(os.environ.get("LOCALAPPDATA", ""))
+        yield local / "Programs/Codex/resources/codex.exe"
+        yield Path(os.environ.get("ProgramFiles", "")) / "Codex/resources/codex.exe"
+        yield Path(os.environ.get("USERPROFILE", "")) / ".local/bin/codex.exe"
+        yield from _installed_package()
+        yield local / "Microsoft/WindowsApps/codex.exe"
+
+
+def find_codex(*, windows=os.name == "nt"):
+    """桌面运行时、PATH、常规安装目录、Windows 商店包。只启动原生可执行文件。"""
+    for path in _locations(windows):
+        if not path or not path.is_absolute():
+            continue
+        if windows and (path.name.lower() != "codex.exe" or str(path).startswith("\\\\")):
+            continue
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    raise FileNotFoundError
+
+
+def _command(exe, root):
+    command = [
+        exe, "--no-daemon", "--ask-for-approval", "never", "exec", "--ephemeral",
+        "--ignore-user-config", "--no-subagents", "--no-read-memories",
+        "--sandbox", "read-only", "--web-search", "disabled", "--skip-git-repo-check",
+        "--enable", "skip_host_skill_discovery", "-c", "project_doc_max_bytes=0",
+        "-c", "mcp_servers={}", "-c", 'shell_environment_policy.inherit="none"',
+    ]
+    for feature in _DISABLED:
+        command.extend(("--disable", feature))
+    return command + ["--cd", str(root), "--json", "--output-schema", str(root / "schema.json"),
+                      "--output-last-message", str(root / "result.json"), "-"]
+
+
+def _object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise InvalidResult
+    return obj
+
+
+def _parse(data):
+    result = json.loads(data.decode("utf-8"), object_pairs_hook=_object)
+    if not isinstance(result, dict):
+        raise InvalidResult
+    return result
+
+
+def _usage(output):
+    usage = None
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        event = _parse(line)
+        kind = event.get("type")
+        if kind in ("error", "turn.failed", "turn.cancelled") or usage is not None:
+            raise InvalidResult
+        if kind in ("item.started", "item.updated", "item.completed"):
+            item = event.get("item")
+            if not isinstance(item, dict) or item.get("type") not in ("agent_message", "reasoning"):
+                raise InvalidResult
+        elif kind == "turn.completed":
+            raw = event.get("usage") or {}
+            if not isinstance(raw, dict):
+                raise InvalidResult
+            usage = {k: raw[k] for k in ("input_tokens", "cached_input_tokens", "output_tokens")
+                     if type(raw.get(k)) is int and raw[k] >= 0}
+        elif kind not in ("thread.started", "turn.started"):
+            raise InvalidResult
+    if usage is None:
+        raise InvalidResult
+    return usage
+
+
+def _communicate(process, data, cancelled, timeout):
+    # Windows 的管道写入也可能阻塞。把读写放在同一工作线程，主线程负责停止。
+    deadline = monotonic() + timeout
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(process.communicate, data)
+        try:
+            while not result.done():
+                if cancelled():
+                    raise Cancelled
+                if monotonic() >= deadline:
+                    raise TimeoutError
+                wait([result], timeout=0.15)
+            if cancelled():
+                raise Cancelled
+            if monotonic() >= deadline:
+                raise TimeoutError
+            return result.result()[0]
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def run(prompt, schema, *, cancelled, timeout=180):
+    """可替换的 runner，返回 (模型 JSON 对象, 用量字典)。"""
+    if cancelled():
+        raise Cancelled
+    exe = find_codex()
+    if cancelled():
+        raise Cancelled
+    # 仅继承运行时和现有登录所需的环境，不把调用方的密钥与会话传给子进程。
+    env = {key: os.environ[key] for key in (
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "HOME",
+        "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "CODEX_HOME", "LANG",
+    ) if key in os.environ}
+    with TemporaryDirectory(prefix="dawn-ai-") as folder:
+        root = Path(folder)
+        (root / "schema.json").write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
+        with subprocess.Popen(
+            _command(exe, root), cwd=root, env=env, shell=False,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ) as process:
+            output = _communicate(process, prompt.encode("utf-8"), cancelled, timeout)
+            if process.returncode or len(output) > 2_000_000:
+                raise InvalidResult
+        usage = _usage(output)
+        path = root / "result.json"
+        if (not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1
+                or not 0 < path.stat().st_size <= 256_000):
+            raise InvalidResult
+        return _parse(path.read_bytes()), usage

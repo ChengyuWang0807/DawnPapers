@@ -1,0 +1,181 @@
+"""本地候选过滤和粗排。只处理传入的候选与有效反馈，不读写资料库。"""
+
+from collections import Counter
+from datetime import date
+import math
+import re
+import unicodedata
+
+from .store import DEFAULTS
+
+
+DIRECTIONS = tuple(DEFAULTS["directions"])
+# 同一行的别名用于中英文匹配；主方向优先取采集方明确标出的技术贡献。
+_TOPICS = {
+    "模型架构": ["MoE|mixture of experts|混合专家", "attention|注意力", "架构|architecture|transformer|ssm"],
+    "模型训练": ["强化学习|reinforcement learning|rlhf|rl", "预训练|pretrain", "后训练|post-training",
+             "合成数据|synthetic data", "蒸馏|distillation", "训练|training|finetuning|fine-tuning"],
+    "模型推理": ["推理时扩展|test-time scaling", "推理|reasoning", "生成式推荐|generative recommendation", "反思|reflection", "验证器|verifier"],
+    "AI Infra": ["推理加速|推理效率|推理成本|inference efficiency|inference cost|serving|vllm",
+                 "kv cache|kv缓存|kv-cache", "量化|quantization", "显存|gpu memory|vram", "cuda|gpu|吞吐|throughput"],
+    "Agent": ["智能体|agent|agents|agentic", "harness|脚手架", "工具调用|tool use|tool calling|mcp",
+              "代码生成|coding|code generation", "多智能体|multi-agent"],
+    "上下文工程": ["检索增强|rag|retrieval augmented", "长期记忆|long-term memory|memory",
+               "上下文|context", "知识图谱|knowledge graph"],
+    "多模态": ["视频生成|video generation|text-to-video", "语音合成|text-to-speech|tts|speech synthesis",
+            "多模态|multimodal|vlm", "语音|speech|audio", "视觉|vision|image|video|视频"],
+    "具身智能": ["具身|embodied|vla", "机器人|robot|robotics|robotic", "空间智能|spatial reasoning",
+             "世界模型|world model"],
+    "AI 产品": ["订阅|subscription", "服务中断|outage", "用量重置|额度重置|usage reset"],
+}
+
+
+def norm(text):
+    return " ".join(unicodedata.normalize("NFKC", text or "").lower().split())
+
+
+def _contains(text, term):
+    if term.isascii():
+        return re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", text) is not None
+    return term in text
+
+
+def _topics(text):
+    return [(direction, aliases.split("|")[0]) for direction, groups in _TOPICS.items()
+            for aliases in groups if any(_contains(text, word) for word in aliases.lower().split("|"))]
+
+
+def _terms(text):
+    text = norm(text)
+    # 保留技术词和中文相邻字组合，避免“研究”“论文”等通用词主导兴趣。
+    text = re.sub(r"研究|论文|关注|优先|希望|最近|内容|相关|技术|方法|模型|项目|推荐给我|查一下", " ", text)
+    words = set(re.findall(r"[a-z][a-z0-9+.-]+", text))
+    words.update(re.findall(r"(?=([\u4e00-\u9fff]{2}))", text))
+    words.update(label for _, label in _topics(text))
+    return words - {"the", "of", "on", "to", "for", "and", "in", "with", "from", "an", "ai", "model"}
+
+
+def _matches(phrase, text, labels):
+    phrase = norm(phrase)
+    if not phrase:
+        return False
+    if _contains(text, phrase):
+        return True
+    concepts = {label for _, label in _topics(phrase)}
+    if concepts:
+        return concepts <= labels
+    terms = _terms(phrase)
+    return bool(terms) and terms <= _terms(text)
+
+
+def _preferences(value):
+    parts = {"exclude": [], "less": [], "like": []}
+    mode = "like"
+    for phrase in re.split(r"([，,。；;\n、])", value[:1000]):
+        if phrase in ("，", ",", "。", "；", ";", "\n"):
+            mode = "like"
+            continue
+        match = re.match(r"\s*(不看|不要推荐|排除|少看|尽量少看|少推荐|优先看|关注|喜欢)?\s*(.*)", phrase)
+        prefix, phrase = match.groups()
+        if prefix:
+            if prefix in ("不看", "不要推荐", "排除"):
+                mode = "exclude"
+            else:
+                mode = "less" if "少" in prefix else "like"
+        if phrase and phrase != "、":
+            subject = re.sub(r"(相关)?(的)?(论文|文章|项目|内容)$", "", phrase.strip(" ：:"))
+            parts[mode].append(subject or phrase)
+    return parts
+
+
+def recent(context):
+    rows = [r for r in context.get("feedback") or []
+            if r.get("interest") in ("interested", "dismissed")]
+    return sorted(rows, key=lambda r: r.get("changed_at") or "", reverse=True)[:12]
+
+
+def _age(day, value):
+    try:
+        return max(0, (date.fromisoformat(day) - date.fromisoformat(value[:10])).days)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _name(item):
+    return " ".join(str(item.get(k) or "") for k in
+                    ("original_title", "title", "display_name", "product"))
+
+
+def rank(candidates, context):
+    """返回新的候选列表，不截断。关闭方向只允许本次明确主题跨越。"""
+    topic = (context.get("topic") or "").strip()
+    enabled = context.get("directions", DIRECTIONS)
+    prefs = _preferences(context.get("research_preference") or "")
+    day = context.get("day")
+    signals = []
+    for i, row in enumerate(recent(context)):
+        keys = _terms(_name(row) + " " + " ".join(row.get("tags") or []))
+        age = _age(day, row.get("changed_at"))
+        signals.append((keys, (1 if row["interest"] == "interested" else -1) / (1 + i / 4 + age / 30)))
+
+    ranked = []
+    for item in candidates:
+        brief = item.get("kind") == "brief"
+        if brief and (not context.get("allow_briefs") or item.get("verification") == "pending"):
+            continue
+        title = norm(_name(item))
+        excerpt = norm((item.get("excerpt") or "")[:1600])
+        if re.search(r"^(?:广告[：:]|纯广告|sponsored[: ]|advertisement[: ])", title):
+            continue
+        tags = [t.strip() for t in item.get("tags") or [] if isinstance(t, str) and t.strip()]
+        main = _topics(title)
+        hints = _topics(norm(" ".join(tags)) + " " + excerpt)
+        direction = item.get("direction")
+        if brief or item.get("material") == "product":
+            direction = "AI 产品"
+        elif direction not in DIRECTIONS:
+            votes = Counter(d for d, _ in main * 3 + hints)
+            direction = votes.most_common(1)[0][0] if votes else (
+                "模型架构" if item.get("material") == "model" else "AI Infra")
+        if not topic and direction not in enabled:
+            continue
+        key_text = norm(title + " " + direction + " " + " ".join(tags))
+        labels = {label for _, label in main + hints} | {direction}
+        text = key_text + " " + excerpt
+        if topic and not _matches(topic, text, labels):
+            continue
+        # 排除只查主要贡献，不因举例、数据集或对照项过滤全文。
+        primary = {label for d, label in main + _topics(norm(" ".join(tags))) if d == direction}
+        focus = re.sub(r"以.+?(?:为例|验证|评估|测试)|(?:using|evaluated on) .*$", "", title)
+        focus += " " + norm(direction)
+        if any(_matches(term, focus, primary) for term in prefs["exclude"]):
+            continue
+        tagged = list(dict.fromkeys(tags + [label for _, label in main + hints]))[:8]
+        candidate = dict(item, direction=direction, tags=tagged or [direction])
+        interest = _terms(key_text)
+        affinity = sum(weight * len(keys & interest) / max(1, len(keys)) for keys, weight in signals)
+        heat = item.get("heat")
+        popularity = min(1, math.log1p(heat) / 12) if isinstance(heat, (int, float)) and heat > 0 else 0
+        age = _age(day, item.get("event_at") or item.get("published_at"))
+        score = max(-2, min(2, affinity)) + popularity + 1 / (1 + age)
+        if any(_matches(term, text, labels) for term in prefs["like"]):
+            score += 5
+        if any(_matches(term, focus, primary) for term in prefs["less"]):
+            score -= 5
+        verified = bool(item.get("evidence"))
+        tier = (verified and bool(item.get("written")), verified)
+        ranked.append((tier, score, candidate))
+
+    # 相近分数下让更多方向进入精排。已核验的重复项优先。
+    ranked.sort(key=lambda x: x[:2], reverse=True)
+    seen, counts, result = set(), Counter(), []
+    for tier, score, candidate in ranked:
+        key = candidate.get("event_id")
+        if key and key in seen:
+            continue
+        seen.add(key)
+        group = (tier, candidate["direction"])
+        result.append((tier, score - min(2, counts[group] * 0.4), candidate))
+        counts[group] += 1
+    result.sort(key=lambda x: x[:2], reverse=True)
+    return [row[2] for row in result]
