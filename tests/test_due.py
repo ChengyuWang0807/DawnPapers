@@ -40,6 +40,43 @@ class DueTests(TempLibrary):
             task.job["saved"] += result["saved"]
         return "done", "准备好"
 
+    def test_lost_draft_files_show_a_notice_without_blocking_regeneration(self):
+        item = entry("missing", paper=True)
+        pdf = self.folder / "missing.pdf"
+        pdf.write_bytes(b"%PDF-1.7")
+        (self.folder / "missing.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        with self.manager.library(self.epoch, writable=True) as (db, folder, lib):
+            publication.publish(db, folder, self.day, [item], [], draft=True)
+        pdf.unlink()
+        self.assertEqual(self.manager.release(self.epoch)["skipped"], 1)
+        self.assertFalse(self.manager.bootstrap()["issue_days"])
+        self.assertIn("1 条", self.manager.status(self.epoch)["notice"])
+        self.assertTrue(self.due())
+        self.assertEqual(self.manager.bootstrap()["issue_days"], [self.day])
+        self.clock += timedelta(days=1)
+        self.assertNotIn("notice", self.manager.status(self.epoch))
+
+    def test_startup_only_checks_active_registered_program(self):
+        with patch.object(scheduled, "check_due") as due:
+            scheduled.on_start(self.manager)
+            due.assert_called_once_with(self.manager)
+            due.reset_mock()
+            self.system.status.return_value = dict(ok=True, enabled=False)
+            scheduled.on_start(self.manager)
+            self.system.status.return_value = dict(ok=False, enabled=True)
+            scheduled.on_start(self.manager)
+            self.system.status.return_value = self.state
+            with patch.object(timing, "_program", return_value="另一解压目录"):
+                self.assertFalse(timing.get(self.manager, self.epoch)["synced"])
+                scheduled.on_start(self.manager)
+                self.assertFalse(timing.authorized(self.config))
+            self.service.official = False
+            scheduled.on_start(self.manager)
+            self.service.official = True
+            self.apply("remove")
+            scheduled.on_start(self.manager)
+            due.assert_not_called()
+
     def test_night_prep_and_morning_no_duplicate_notification(self):
         self.save(initial_limit=1)
         self.clock = self.clock.replace(hour=22)

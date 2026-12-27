@@ -15,7 +15,7 @@ export function coverageLabel(item) {
     item.message].filter(Boolean).join(" · ");
 }
 
-export function taskPanel({request, epoch, settings, displayed, sync, view, stale, prepared, readToday}) {
+export function taskPanel({request, epoch, settings, displayed, sync, view, stale, prepared, readToday, warn}) {
   const $ = id => document.getElementById(id);
   const scope = "?epoch=" + encodeURIComponent(epoch);
   const panel = $("task"), toggle = $("task-toggle"), meter = $("task-meter");
@@ -192,6 +192,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     const previous = state;
     state = result;
     accept(result.job);
+    if (state.notice) warn?.(state.notice);
     if (!previous && job?.status === "done") dismissed = true;
     if (conflict || (previous && (previous.today !== state.today || previous.revision !== state.revision ||
         previous.prepared !== state.prepared))) {

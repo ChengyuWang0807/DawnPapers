@@ -266,6 +266,10 @@ def _serve(folder, port, official):
                 json.dump({"port": port, "secret": secret.hex()}, stream)
             os.replace(temp, record)
             listener.listen()
+            if official:
+                from threading import Thread
+                from .scheduled import on_start
+                Thread(target=on_start, args=(app.state.jobs,), daemon=True).start()
             server.run(sockets=[listener])
         finally:
             temp.unlink(missing_ok=True)

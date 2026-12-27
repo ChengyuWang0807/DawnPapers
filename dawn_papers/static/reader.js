@@ -299,6 +299,14 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     return Object.hasOwn(issue.feedback ?? {}, id) ? issue.feedback[id] : undefined;
   }
 
+  let warning = "";
+  function warn(text) {
+    if (!text || text === warning || expired) return;
+    warning = text;
+    notice.hidden = false;
+    notice.replaceChildren(document.createTextNode(text), button("关闭", "", () => { notice.hidden = true; }));
+  }
+
   function report(error) {
     if (expired) return;
     const stale = error.code === "stale_library";
@@ -535,6 +543,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       // 追加过程中仍可滚动、筛选和翻期，替换前才记录实际在读的卡片。
       if (background) restore = position();
       [issue, evidence] = loaded;
+      warn(issue.notice);
       if (day === preparedDay) preparedDay = null;
       const counts = new Map();
       for (const card of issue.cards) counts.set(card.source_id, (counts.get(card.source_id) ?? 0) + 1);
@@ -557,7 +566,8 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       if (key !== generation) return;
       if (background) throw error;
       if (day === preparedDay && error.status === 404) {
-        // 预备稿正式发布时可能全部排重。继续阅读最近一期，不补搜。
+        // 预备稿正式发布时可能全部排重，或缺少附件。继续阅读最近一期，不补搜。
+        if (error.message?.includes("预备稿")) warn(error.message);
         preparedDay = null;
         days.splice(index, 1);
         dates.remove(index);
@@ -739,7 +749,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   dates.onchange = () => turn(dates.selectedIndex);
   get("older").onclick = () => turn(dates.selectedIndex + 1);
   get("newer").onclick = () => turn(dates.selectedIndex - 1);
-  tasks = taskPanel({request, settings, epoch, stale:report, sync, view,
+  tasks = taskPanel({request, settings, epoch, stale:report, sync, view, warn,
     prepared: () => preparedDay,
     readToday: day => days.includes(day) ? turn(days.indexOf(day)) : sync(day).catch(report),
     displayed: () => !days.length ? null : !dates.disabled && issue?.day === dates.value ? issue : undefined});

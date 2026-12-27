@@ -166,9 +166,20 @@ class Jobs:
                 return None
         with self.library(epoch, writable=True) as (db, directory, lib):
             result = publication.promote(db, directory, day, limit=lib.settings["initial_limit"])
+            if result.get("skipped"):
+                db.execute("CREATE TABLE IF NOT EXISTS draft_warnings(day TEXT PRIMARY KEY, skipped INTEGER)")
+                db.execute("INSERT OR REPLACE INTO draft_warnings VALUES(?,?)", (day, result["skipped"]))
+                result["notice"] = self._draft_notice(db, day)
         if result["changed"]:
             self.export(epoch, day)
         return result
+
+    @staticmethod
+    def _draft_notice(db, day):
+        if _table(db, "draft_warnings"):
+            row = db.execute("SELECT skipped FROM draft_warnings WHERE day=?", (day,)).fetchone()
+            if row:
+                return f"本次发布跳过了 {row[0]} 条附件缺失或损坏的预备稿。可检查今日更新，其他资料不受影响。"
 
     def export(self, epoch, day):
         from .offline import export_issues
@@ -196,6 +207,8 @@ class Jobs:
             schedule = timing.describe(self, lib.settings, timing.preferences(db))
             result = dict(today=today, revision=issue["revision"] if issue else 0, job=_public(job),
                           prepared=prepared, next_run=schedule["next_run"], schedule_status=schedule["status"])
+            if note := self._draft_notice(db, today):
+                result["notice"] = note
         return result
 
     def _waiting(self, job, lib, epoch):
@@ -341,7 +354,7 @@ class Jobs:
         if job["automatic"]:
             from . import timing
             if (not self.service.official or not lib.settings["auto_run"]
-                    or not timing._installed(self.service.config_dir).get("enabled")):
+                    or not timing.authorized(self.service.config_dir)):
                 raise SetupError("operation_conflict", "自动运行已关闭。")
         if not (lib.settings["directions"] or job["topic"]):
             raise SetupError("operation_conflict", "日常推荐已暂停，可在设置中开启方向。")
@@ -413,7 +426,7 @@ class Task:
                     preferences = timing.preferences(db) or {}
                     if (self.job["attempt"] <= preferences.get("retries", 2)
                             and lib.settings["auto_run"] and lib.settings["directions"]
-                            and timing._installed(self.manager.service.config_dir).get("enabled")):
+                            and timing.authorized(self.manager.service.config_dir)):
                         later = self.clock() + timedelta(minutes=preferences.get("retry_minutes", 15))
                         status = "retry_wait"
                         self.job["next_retry_at"] = later.isoformat(timespec="seconds")

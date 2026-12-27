@@ -38,7 +38,10 @@ async function request(path, method = "GET", data) {
     options.body = JSON.stringify(data);
   }
   // 系统选择器和整库离线保存的耗时无法按普通读取估计。
-  if (!["/setup/pick", "/exports"].includes(path)) options.signal = AbortSignal.timeout(15000);
+  if (!["/setup/pick", "/exports"].includes(path)) {
+    // 系统计划可能需要多次回查和回退。等待服务返回已确认的状态。
+    options.signal = AbortSignal.timeout(path.startsWith("/schedule") ? 90000 : 15000);
+  }
   const response = await fetch(path, options);
   if (response.status === 204 && ["/setup/pick", "/setup/open"].includes(path)) return null;
   const result = await response.json();

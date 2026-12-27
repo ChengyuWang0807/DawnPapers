@@ -52,8 +52,19 @@ def _installed(config):
     return {}
 
 
+def _program():
+    return os.path.normcase(str(service.ROOT.resolve()))
+
+
+def authorized(config):
+    """升级后仅最后一次确认计划的目录能承担任务。试用库另由调用方隔离。"""
+    state = _installed(config)
+    return state.get("enabled") is True and state.get("program") == _program()
+
+
 def _remember(config, data):
     import tempfile
+    data = dict(data, program=_program())
     with tempfile.NamedTemporaryFile(dir=config, delete=False) as output:
         path = Path(output.name)
     try:
@@ -67,7 +78,8 @@ def describe(manager, settings, prefs, *, actual=None):
     svc = manager.service
     state = _installed(svc.config_dir) if svc.official else {}
     enabled = bool(state.get("enabled")) if actual is None else bool(actual.get("enabled"))
-    synced = enabled and state.get("spec") == _spec(settings, prefs)
+    same_program = state.get("program") == _program()
+    synced = enabled and same_program and state.get("spec") == _spec(settings, prefs)
     result = dict(official=svc.official, enabled=enabled, synced=synced, next_run=None, advanced=prefs)
     if not svc.official:
         result["status"] = "独立体验环境，系统计划未启用"
@@ -77,6 +89,8 @@ def describe(manager, settings, prefs, *, actual=None):
         result["status"] = "Windows 计划尚未启用"
     elif not settings["auto_run"] or not settings["directions"]:
         result["status"] = "已暂停日常出刊"
+    elif not same_program:
+        result["status"] = "计划尚未连接到本程序，请更新 Windows 计划"
     elif not synced:
         result["status"] = "已保存本库时间，请更新 Windows 计划"
     else:

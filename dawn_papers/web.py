@@ -202,9 +202,13 @@ def create_app(config_dir=None, picker=None, opener=None):
     @app.get("/issues/{day:path}")
     def issue(day: str, request: Request):
         epoch = _epoch(request)
-        if day == tasks.today():
-            tasks.release(epoch)
-        return JSONResponse(service.issue(day, epoch))
+        promoted = tasks.release(epoch) if day == tasks.today() else None
+        if promoted and promoted.get("skipped") and not promoted["revision"]:
+            raise SetupError("not_found", promoted["notice"])
+        result = service.issue(day, epoch)
+        if promoted and promoted.get("skipped"):
+            result["notice"] = promoted["notice"]
+        return JSONResponse(result)
 
     @app.get("/library")
     def search(request: Request):
