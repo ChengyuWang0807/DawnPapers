@@ -86,16 +86,26 @@ def _digest(path):
         return file_digest(stream, "sha256").digest()
 
 
+def _checked_path(folder, relative):
+    path, info = reading._asset_path(folder, relative)
+    signature = b"%PDF-" if path.suffix.lower() == ".pdf" else b"\x89PNG\r\n\x1a\n"
+    with path.open("rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())) or stream.read(len(signature)) != signature:
+            raise ValueError("附件格式不符。")
+        # 只对本程序带内容摘要的归档名复核，兼容旧样刊及核验器临时文件。
+        digest = re.fullmatch(r"(?:paper-.+|evidence)-([0-9a-f]{16})(?:-r[0-9]+)?", path.stem)
+        if digest:
+            stream.seek(0)
+            if file_digest(stream, "sha256").hexdigest()[:16] != digest[1]:
+                raise ValueError("归档附件内容已变化。")
+    return path
+
+
 def _checked(folder, assets):
     for asset, relative in assets.items():
         if not reading._valid_id(asset):
             raise ValueError("附件编号无效。")
-        path, info = reading._asset_path(folder, relative)
-        signature = b"%PDF-" if path.suffix.lower() == ".pdf" else b"\x89PNG\r\n\x1a\n"
-        with path.open("rb") as stream:
-            if not os.path.samestat(info, os.fstat(stream.fileno())) or stream.read(len(signature)) != signature:
-                raise ValueError("附件格式不符。")
-        yield asset, path
+        yield asset, _checked_path(folder, relative)
 
 
 def reusable(directory, row):
@@ -133,9 +143,17 @@ def archive(directory, folder, row, assets):
             prefix = "paper-" + (title[:36].rstrip("-") or row["event_id"])
             if re.fullmatch(r"v[0-9]{1,6}", row.get("version") or ""):
                 prefix += "-" + row["version"]
-        name = prefix + "-" + digest.hex()[:16] + suffix
-        target = parent / name
-        if not target.exists():
+        stem = prefix + "-" + digest.hex()[:16]
+        target = parent / (stem + suffix)
+        # 同名文件可能仍被历史记录引用。重验只另存，后续优先复用已恢复的副本。
+        copy = 0
+        while target.exists():
+            store._check_file(target)
+            if _digest(target) == digest:
+                break
+            copy += 1
+            target = parent / f"{stem}-r{copy}{suffix}"
+        else:
             with tempfile.NamedTemporaryFile(dir=parent, delete=False) as dest:
                 temp = Path(dest.name)
                 try:
@@ -151,9 +169,9 @@ def archive(directory, folder, row, assets):
                 store.publish(temp, target)
             finally:
                 temp.unlink(missing_ok=True)
-        store._check_file(target)
-        if _digest(target) != digest:
-            raise ValueError("同名附件已变化。")
+            store._check_file(target)
+            if _digest(target) != digest:
+                raise ValueError("同名附件已变化。")
         saved[asset] = target.relative_to(directory).as_posix()
     return saved
 

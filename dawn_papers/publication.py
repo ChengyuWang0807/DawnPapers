@@ -3,13 +3,11 @@
 from collections import ChainMap
 from copy import deepcopy
 from datetime import datetime, timezone
-from hashlib import file_digest
 import json
-import os
 from pathlib import Path
 import re
 
-from . import feedback, library, offline_evidence, reading, store
+from . import artifacts, feedback, library, offline_evidence, reading, store
 from .publication_cache import candidates_for, check_day, check_public, coverage_rows, cursors, dumps
 from .publication_cache import invalidate_draft_assets, remember
 
@@ -284,21 +282,11 @@ def _validate(entry, day):
             raise ValueError("正文证据标注不能唯一定位。")
 
 
-def _attachments(directory, assets, registered, refs, versions, *, promoting):
+def _attachments(directory, assets, registered, refs, versions):
     for key, relative in assets.items():
         if key in registered and registered[key] != relative:
             raise ValueError("不能更改既有附件的路径。")
-        path, info = reading._asset_path(directory, relative)
-        magic = b"%PDF-" if path.suffix.lower() == ".pdf" else b"\x89PNG\r\n\x1a\n"
-        with path.open("rb") as stream:
-            if not os.path.samestat(info, os.fstat(stream.fileno())) or stream.read(len(magic)) != magic:
-                raise ValueError("附件格式无效。")
-            # 正式归档名携带内容摘要。跨夜转正时复核，兼容没有摘要的旧路径。
-            digest = re.fullmatch(r"(?:paper-.+|evidence)-([0-9a-f]{16})", path.stem)
-            if promoting and digest:
-                stream.seek(0)
-                if file_digest(stream, "sha256").hexdigest()[:16] != digest[1]:
-                    raise ValueError("草稿附件内容已变化。")
+        artifacts._checked_path(directory, relative)
     # 一条草稿的所有证据均通过后才登记版本，避免跳过的条目影响后一条。
     checked = ChainMap({}, versions)
     for ref in refs:
@@ -427,7 +415,7 @@ class _Batch:
 
         try:
             _attachments(directory, entry["assets"], self.registered, entry["evidence"],
-                         history.versions, promoting=promoting)
+                         history.versions)
         except (FileNotFoundError, NotADirectoryError, ValueError):
             if not promoting:
                 raise
