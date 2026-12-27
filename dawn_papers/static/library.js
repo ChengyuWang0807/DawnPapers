@@ -89,10 +89,9 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
   sidebar.append(heading);
   const views = libNode("div", "lib-views");
   const directions = libNode("div", "lib-directions");
-  for (const [id, label] of Object.entries({
-    all: "全部资料", favorite: "我的收藏", interested: "感兴趣", dismissed: "不感兴趣",
-  })) {
-    const btn = libButton(label, "", () => { view = id; refresh(1); });
+  const labels = { all: "全部资料", favorite: "我的收藏", interested: "感兴趣", dismissed: "不感兴趣" };
+  for (const [id, label] of Object.entries(labels)) {
+    const btn = libButton(label, "", () => { view = id; clearFilters(); });
     btn.prepend(libIcon(id));
     btn.value = id;
     views.append(btn);
@@ -128,21 +127,27 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
   pdf.type = "checkbox";
   const label = libNode("label", "");
   label.append(pdf, "仅看本地 PDF");
-  const reset = libButton("重置筛选", "lib-reset", () => {
-    view = "all";
+  // 分类入口始终打开完整列表。分类内仍可叠加条件，返回原卡时保留现场。
+  function clearFilters() {
     direction = source.value = day.value = search.value = "";
     pdf.checked = false;
     refresh(1);
-  });
+  }
+  const reset = libButton("重置筛选", "lib-reset", clearFilters);
+  const scope = libNode("div", "lib-scope");
+  scope.setAttribute("role", "status");
   filters.append(source, day, label, reset);
   filters.onchange = () => refresh(1);
-  body.append(form, filters, notice, slots);
+  body.append(form, filters, scope, notice, slots);
   root.replaceChildren(sidebar, body, bottom);
 
   async function saveFeedback(id, previous, changes) {
+    const started = sequence;
     try {
       const saved = await onChange(id, previous, changes);
-      if (active) await refresh(page);
+      // 控件会按返回值更新本行。仅在查询已变或该行离开当前分类时重查。
+      const matches = view === "all" || (view === "favorite" ? saved.favorite : saved.interest === view);
+      if (active && (started !== sequence || !matches)) await refresh(page);
       return saved;
     } catch (error) {
       if (active && error.status === 409 && error.code !== "stale_library") {
@@ -198,8 +203,12 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
     refresh(target, Math.max(0, window.scrollY + body.getBoundingClientRect().top - 10));
   }
 
-  function display(result) {
+  function display(result, conditions) {
     page = result.page;
+    const selectedFilters = [conditions.direction, conditions.source_id, conditions.day,
+      conditions.pdf && "仅本地 PDF", conditions.q && "「" + conditions.q + "」"].filter(Boolean);
+    scope.hidden = !selectedFilters.length && view === "all";
+    scope.textContent = [labels[view], ...selectedFilters, "共 " + result.total + " 条"].join(" · ");
     const selected = source.value;
     source.replaceChildren(new Option("全部来源", ""), ...result.sources.map(id => new Option(id, id)));
     source.value = selected;
@@ -238,12 +247,13 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
     const params = new URLSearchParams({ epoch, page: target, view });
     const cond = { q: search.value.trim(), direction, source_id: source.value, day: day.value, pdf: pdf.checked ? "1" : "" };
     for (const [key, value] of Object.entries(cond)) if (value) params.set(key, value);
+    scope.hidden = true;
     notice.textContent = "正在检索…";
     slots.inert = pager.inert = true;
     try {
       const data = await request("/library?" + params);
       if (version !== sequence) return;
-      display(data);
+      display(data, cond);
       notice.textContent = message;
       if (scroll !== null) window.scrollTo(0, scroll);
     } catch (error) {

@@ -81,8 +81,8 @@ class LibraryUITests(unittest.TestCase):
           find(".lib-title").click();
           find(".lib-locate").click();
           assert(detail===item && located===item, "原卡回调");
-          find(".lib-search input").value = "AI 效率";
           find(".lib-views button[value=favorite]").click();
+          find(".lib-search input").value = "AI 效率";
           find(".lib-directions button").click();
           await settle();
           select(".lib-filters select","arXiv");
@@ -105,6 +105,71 @@ class LibraryUITests(unittest.TestCase):
           assert(!latest().has("q") && !latest().has("day") && latest().get("page")==="1","重置");
         """)
 
+    def test_categories_start_unfiltered_and_reset_stays_in_category(self):
+        self.run_page("""
+          await show();
+          const openView = name => find('.lib-views button[value="' + name + '"]').click();
+          const onlyView = name => {
+            assert(latest().get("view")===name && latest().get("page")==="1", "从当前分类第一页开始");
+            for (const k of ["direction","source_id","day","q","pdf"])
+              assert(!latest().has(k), "分类误用旧条件 " + k);
+            assert(!find('.lib-directions [aria-pressed=true]') && !find(".lib-search input").value &&
+                   !find(".lib-filters select").value && !find(".lib-filters select:nth-child(2)").value &&
+                   !find(".lib-filters input").checked, "控件与条件一致");
+          };
+          const pair = [item, {...item,card:issue.cards[1]}];
+          for (const name of ["favorite","interested","dismissed","all"]) {
+            find(".lib-search input").value = "旧词";
+            select(".lib-filters select", "arXiv");
+            select(".lib-filters select:nth-child(2)", issue.day);
+            find(".lib-filters input").click();
+            find(".lib-directions button").click();
+            await settle();
+            reply = {...result,total:2,items:pair};
+            openView(name);
+            await settle();
+            onlyView(name);
+            assert(root.querySelectorAll(".lib-row").length===2, "显示全部标记");
+            reply = {...result,total:1};
+            find(".lib-directions button").click();
+            await settle();
+            assert(latest().get("direction")==="AI Infra" && latest().get("view")===name, "分类内再筛选");
+            assert(find(".lib-scope").textContent.includes("AI Infra"), "提示实际方向");
+            reply = {...result,total:2,items:pair};
+            find(".lib-reset").click();
+            await settle();
+            onlyView(name);
+            find(".lib-directions button").click();
+            openView(name);
+            await settle();
+            onlyView(name);
+          }
+          assert(!writes.length,"切换分类不能写入反馈");
+        """, width=390)
+
+    def test_direct_marks_on_multiple_library_rows(self):
+        self.run_page("""
+          const items = issue.cards.map(card => ({...item, card, feedback:null}));
+          reply = {...result,items,total:items.length};
+          await show();
+          const rows = [...root.querySelectorAll(".lib-row")];
+          const mark = (n,key) => rows[n].querySelector('button[value="'+key+'"]');
+          // 如果保存后又查整页，模拟查询未返回，第二行仍应可立即标记。
+          let finish;
+          reply = new Promise(resolve => finish=resolve);
+          mark(0,"favorite").click();
+          await settle();
+          assert(!find(".lib-items").inert && rows[1].isConnected, "标记首行时锁住了其他资料");
+          mark(1,"favorite").click();
+          mark(2,"dismissed").click();
+          await settle();
+          assert(writes.length===3 && writes.every((w,i)=>w.id===items[i].card.card_id), "逐行写入");
+          for (const [n,key] of [[0,"favorite"],[1,"favorite"],[2,"dismissed"]])
+            assert(mark(n,key).getAttribute("aria-pressed")==="true", "逐行保留 "+n);
+          assert(calls.length===1, "普通标记无需重查列表");
+          finish(result);
+        """)
+
     def test_feedback_and_conflict(self):
         self.run_page("""
           await show();
@@ -112,7 +177,7 @@ class LibraryUITests(unittest.TestCase):
           btn.click(); btn.click();
           assert(btn.getAttribute("aria-pressed")==="false" && writes.length===1, "成功前不变且防双击");
           await settle();
-          assert(control("favorite").getAttribute("aria-pressed")==="true" && calls.length===2,"收藏回读");
+          assert(control("favorite").getAttribute("aria-pressed")==="true" && calls.length===1,"收藏仅更新本行");
           for (const key of ["interested","dismissed","dismissed"]) {
             control(key).click();
             await settle();
@@ -126,6 +191,8 @@ class LibraryUITests(unittest.TestCase):
           assert(calls.length===before+1 && root.innerText.includes("重选") &&
                  control("favorite").getAttribute("aria-pressed")==="true","冲突回读");
           failure=null;
+          find(".lib-views button[value=favorite]").click();
+          await settle();
           reply={...result,total:10,page:1};
           control("favorite").click();
           await settle();

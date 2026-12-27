@@ -121,6 +121,25 @@ class FeedbackHTTPTests(unittest.TestCase):
         self.assertEqual(self.get("/issues/2026-12-19"), paper | {"feedback": {"k-p": saved}})
         self.assertNotIn("feedback", self.get("/issues/2026-12-20"))
 
+    def test_multiple_feedback_results_across_issues(self):
+        self.install()
+        ids = ["k-r", "k-x", "k-p"]
+        for card in ids:
+            self.submit(self.change("fav-" + card, favorite=True), card=card)
+            self.submit(self.change("like-" + card, interest="interested"), card=card)
+        self.client.start()
+        for view in ("favorite", "interested"):
+            rows = self.get(view=view)["items"]
+            self.assertEqual([r["card"]["card_id"] for r in rows], ids)
+            self.assertEqual(self.get(view=view, pdf=1)["total"], 1)
+        for card in ids[:2]:
+            change = self.change("less-" + card, interest="dismissed")
+            change["field_revisions"]["interest"] = 1
+            self.submit(change, card=card)
+        self.assertEqual(self.get(view="dismissed")["total"], 2)
+        self.assertEqual(self.get(view="interested")["total"], 1)
+        self.assertEqual(self.get(view="favorite")["total"], 3)
+
     def test_rollback_retry_and_switch(self):
         from dawn_papers import feedback
 

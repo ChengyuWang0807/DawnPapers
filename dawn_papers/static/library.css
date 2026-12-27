@@ -65,6 +65,7 @@
 }
 #paper .lib-filters select:has(option:checked:not([value=""])) { width: auto; color: var(--active); }
 #paper .lib-reset { margin-left: auto; color: var(--muted); font-size: .88em; }
+#paper .lib-scope { margin: 0 0 .45em; font-size: .89em; color: var(--muted); overflow-wrap: anywhere; }
 #paper .lib-notice { color: var(--active); }
 #paper .lib-empty { text-align: center; padding: 3em 0 1em; }
 #paper .lib-retry { display: block; margin: auto; text-decoration: underline; }
