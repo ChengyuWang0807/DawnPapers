@@ -324,3 +324,40 @@ class ModelTests(unittest.TestCase):
         result = self.call(ai.select, [candidate("a")], chosen(), ctx)
         self.assertEqual(result["outcome"], "no_match")
         self.assertFalse(self.calls)
+
+    def test_x_post_separates_current_and_future_without_inventing_timezone(self):
+        row = candidate("x", ready=True, written=None, source_id="X", material="product",
+                        kind="brief", phase="预告", verification="verified")
+        ref = row["evidence"][0]
+        ref.update(source_id="X", excerpt="We just reset usage limits. Expect another reset tomorrow.")
+        card = dict(written("x"), claims=[], title="本次额度已重置，下次为预告",
+                    summary="本次重置已完成。原帖预计发帖次日再次重置，适用范围未明确。",
+                    detail="下次仍属预告，原帖未说明时区，不能据此判断个人额度。")
+        ctx = context(allow_briefs=True, target=0)
+        for phase in ("预告", "兑现"):
+            row["phase"] = phase
+            self.assertTrue(self.call(ai.write_cards, [row], {"cards": [card]}, ctx)["cards"])
+            for detail in ("下次重置已兑现。", "下次重置，已经兑现。", "发帖次日已完成重置。", "预计明天重置。",
+                           "预计北京时间发帖次日生效。", "发帖次日按 UTC 重置。"):
+                result = self.call(ai.write_cards, [row], {"cards": [dict(card, detail=detail)]}, ctx)
+                self.assertFalse(result["cards"], detail)
+        row["phase"] = "预告"
+        ref["excerpt"] = "Expect a reset tomorrow."
+        self.assertFalse(self.call(ai.write_cards, [row], {"cards": [card]}, ctx)["cards"])
+
+    def test_english_units_are_local_to_claim_and_include_unit_spans(self):
+        row = candidate("a", ready=True, written=None)
+        row["evidence"][0]["excerpt"] = "24 hours, 4 days, 5 minutes, 8 seconds, 90 percent, 2x, 100 tokens/s."
+        card = written("a")
+        for fragment, valid in (("24 小时", True), ("4 天", True), ("5 分钟", True),
+                                ("8 秒", True), ("90%", True), ("2 倍", True),
+                                ("24 days", False), ("4 hours", False), ("5 seconds", False),
+                                ("90 minutes", False), ("2", False), ("100 tokens/s", True),
+                                ("100 tokens", False)):
+            card["summary"] = f"原文记录为 {fragment}。"
+            card["claims"][0]["text"] = fragment
+            result = self.call(ai.write_cards, [row], {"cards": [card]})
+            self.assertEqual(bool(result["cards"]), valid, fragment)
+        card["summary"] = "测试持续 24 hours。"
+        card["claims"][0]["text"] = "24"
+        self.assertFalse(self.call(ai.write_cards, [row], {"cards": [card]})["cards"])
