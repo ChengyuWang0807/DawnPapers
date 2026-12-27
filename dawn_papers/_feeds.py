@@ -7,7 +7,7 @@ import re
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
-from ._public import Text, clean, trusted
+from ._public import Text, clean, excerpt as public_excerpt, trusted
 
 
 ARXIV = r"(\d{4}\.\d{4,5})(v[1-9]\d{0,5})?"
@@ -31,7 +31,8 @@ def candidate(material, source, key, title, url, excerpt, **extra):
     if not (key and clean(title) and trusted(url)):
         raise ValueError("缺少编号、题名或主出处")
     result = dict(material=material, kind="regular", source_id=source, external_id=str(key),
-                  original_title=clean(title, 500), url=url, excerpt=clean(excerpt),
+                  original_title=public_excerpt(clean(title, 500)), url=url,
+                  excerpt=public_excerpt(clean(excerpt)),
                   published_at=None, event_at=None, verification="pending")
     result.update({k: v for k, v in extra.items() if v is not None})
     return result
@@ -87,6 +88,65 @@ def projects(data):
                         heat=int(row.get("stargazers_count", 0)), updated_at=stamp(row.get("pushed_at")))
 
 
+def release_text(text, version):
+    """剔除安装清单、签名、纯版本号、只改文案等不构成产品变化的发布。"""
+    body = re.split(r"\b(?:website|attestations|full changelog|signed-off-by):", text,
+                    maxsplit=1, flags=re.I)[0].strip()
+    body = re.sub(r"\S+@\S+\.\S+", "", body)
+    rest = re.sub(r"https?://\S+|#\d+", "", body, flags=re.I)
+    rest = rest.casefold().replace(version.casefold().removeprefix("rust-").removeprefix("v"), "")
+    rest = re.sub(r"^(?:(?:vllm|codex|cli|v|rust|[ .:-])+)?release notes\b", "", rest)
+    # 混合公告按句检查，不能因为“修改内存说明”含有 memory 就判为能力变化。
+    changes = re.split(r"[.;。；]\s+|\)\s+|\s+[•*]\s+", rest)
+    rest = " ".join(x for x in changes if not re.search(
+        r"\b(?:docs?|documentation|typos?|readme|wording|release notes|changelog|"
+        r"comments?|spelling|descriptions?)\b|文档|说明文字|错别字", x))
+    rest = re.sub(r"\b(?:what['’]s (?:new|changed)|release|version|bump|changes|pre-release|"
+                  r"new features|bug fixes|rust|v|to|codex|cli|vllm|claude code|llama.cpp)\b", " ", rest)
+    if len(re.findall(r"[a-z\u4e00-\u9fff]", rest)) < 10:
+        return ""
+    return body
+
+
+def release(repo, version, title, body, *, updated=None, published=None):
+    if repo not in REPOS or not re.fullmatch(r"[\w.+-]+", version):
+        raise ValueError("版本链接不匹配")
+    product = repo.split("/")[-1]
+    return candidate("release", "GitHub Releases", repo + "/" + version, f"{product} · {title}",
+                     f"https://github.com/{repo}/releases/tag/{version}", release_text(body, version),
+                     version=version, updated_at=updated, published_at=published, event_at=published,
+                     publisher=repo.split("/")[0], product=product, display_name=product,
+                     tags=["版本更新"])
+
+
+def release_details(html):
+    page = Text(html, lambda t, a: "markdown-body" in (a.get("class") or "").split())
+    match = re.search(r'released this\s*<relative-time[^>]*datetime="([^"]+)"', html)
+    if not match or not (published := stamp(match[1])):
+        raise ValueError("未确认正式发布时间")
+    return page, published
+
+
+def release_history(data, repo):
+    html = data.decode()
+    prefix = f"/{repo}/releases/tag/"
+    sections = re.findall(r'<section\b[^>]*\bdata-release-anchor="[^"]+"[^>]*>(.*?)</section>', html, re.S)
+    if not sections:
+        # /latest 避开连续预发布淹没的稳定版。官网返回相对 og:url。
+        page, date = release_details(html)
+        link = page.meta.get("og:url", "").removeprefix("https://github.com")
+        if not link.startswith(prefix):
+            raise ValueError("发布页项目不一致")
+        version = link[len(prefix):]
+        yield release(repo, version, version, page.text(), published=date)
+        return
+    for section in sections:
+        tag = re.search(r'href="' + re.escape(prefix) + r'([\w.+-]+)"', section)
+        if tag and "released this" in section:
+            page, date = release_details(section)
+            yield release(repo, tag[1], tag[1], page.text(), published=date)
+
+
 def xml_root(data):
     if b"<!" in data and re.search(br"<!DOCTYPE|<!ENTITY", data, re.I):
         raise ValueError("不支持的 XML 声明")
@@ -101,10 +161,12 @@ def xml(data, source, repo=None):
             url = item.findtext("link", "").strip().rstrip("/")
             if not trusted(url, BLOGS) or BLOGS[urlsplit(url).netloc] != source:
                 raise ValueError("博客出处异常")
-            dt = stamp(item.findtext("pubDate"))
+            raw_date = item.findtext("pubDate", "").strip()
+            day = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date))
+            dt = stamp(raw_date + "T00:00:00Z" if day else raw_date)
             yield candidate("blog", source, url, item.findtext("title"), url + "/",
                             Text(item.findtext("description", "")).text(), published_at=dt, event_at=dt,
-                            publisher=source.split(" 官")[0])
+                            publisher=source.split(" 官")[0], date_precision="day" if day else None)
         return
     if root.tag.split("}")[-1] != "feed" or source in BLOGS.values():
         raise ValueError("订阅格式不匹配")
@@ -125,10 +187,7 @@ def xml(data, source, repo=None):
             version = url.removeprefix(prefix)
             if not url.startswith(prefix) or not re.fullmatch(r"[\w.+-]+", version):
                 raise ValueError("发布链接不匹配")
-            product = repo.split("/")[-1]
-            yield candidate("release", source, repo + "/" + version, f"{product} · {title}", url,
-                            body, version=version, updated_at=updated, publisher=repo.split("/")[0],
-                            product=product, display_name=product, tags=["版本更新"])
+            yield release(repo, version, title, body, updated=updated)
         elif source == "Claude Status":
             if not re.fullmatch(r"https://status\.claude\.com/incidents/[\w-]+", url):
                 raise ValueError("事件地址异常")

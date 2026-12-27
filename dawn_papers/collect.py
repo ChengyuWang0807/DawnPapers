@@ -22,6 +22,8 @@ class Feed:
     parse: object
     days: int = 3
     snapshot: bool = False
+    pages: tuple = ("",)
+    limited: str = ""
 
 
 HF = "https://huggingface.co/api/"
@@ -98,7 +100,7 @@ def _sources(queries):
 
 def _start(feed, now, cursors):
     start = now - timedelta(days=feed.days)
-    if feed.snapshot:
+    if feed.snapshot or feed.channel.startswith("回查 · "):
         return start
     try:
         last = datetime.fromisoformat(cursors[feed.channel])
@@ -130,13 +132,20 @@ def _read(feed, now, cursors, targeted, stop):
     missing_date = False
     try:
         # 榜单按自然日分批取，停机较久时保留未查区间。
-        dates = [""]
+        dates = feed.pages
         if daily:
             dates = [(now.date() - timedelta(days=i)).isoformat()
                      for i in range(min((now.date() - start.date()).days + 1, 6))]
+        failures = []
         for date in dates:
             net.check(stop)
-            if feed.url in updates.LOGS:
+            if feed.limited:
+                try:
+                    entries = list(feed.parse(net.get(feed.url + date, stop)))
+                except Exception as exc:
+                    failures.append(_message(exc))
+                    continue
+            elif feed.url in updates.LOGS:
                 entries = updates.read(feed.url, stop)
             else:
                 entries = feed.parse(net.get(feed.url + date, stop))
@@ -147,7 +156,9 @@ def _read(feed, now, cursors, targeted, stop):
                     dt = row.get("listed_at") or dt
                 if feed.channel == "HF Models 新发布":
                     dt = row.get("published_at")
-                if date:
+                if feed.channel == "回查 · HF Papers 月榜":
+                    dt = row.get("listed_at") or row.get("published_at")
+                if daily:
                     row["list_day"] = date
                 elif not targeted:
                     if dt:
@@ -161,10 +172,18 @@ def _read(feed, now, cursors, targeted, stop):
                     elif not feed.snapshot:
                         missing_date = True
                         continue
+                if row["material"] == "release" and not row["excerpt"]:
+                    continue
                 row["discovered_via"] = [feed.channel]
                 row["discovered_at"] = now.isoformat()
                 rows.append(row)
-        if feed.snapshot:
+        if failures:
+            result.update(status="failed" if len(failures) == len(dates) else "partial",
+                          gaps=[requested], message=failures[0])
+        elif feed.limited:
+            # 抽查的后续页无法证明与上次滚动榜首连续，绝不推进连续时间游标。
+            result.update(status="partial", gaps=[requested], message=feed.limited)
+        elif feed.snapshot:
             result.update(status="complete" if rows else "empty", message="仅本次查询快照，不推进连续覆盖")
         elif (daily and dates[-1] <= start.date().isoformat()) or (
                 not missing_date and oldest and oldest <= start):
@@ -174,6 +193,10 @@ def _read(feed, now, cursors, targeted, stop):
     except Exception as exc:
         # 某个公开源失败不能抹掉已读条目，也不能推进该源进度。
         result.update(status="partial" if rows else "failed", gaps=[requested], message=_message(exc))
+    if feed.limited:
+        rows = _merge(rows)
+    if feed.channel == "回查 · HF Papers 月榜":
+        rows = sorted(rows, key=lambda row: row.get("heat", 0), reverse=True)[:20]
     result["count"] = len(rows)
     return rows, result
 
@@ -201,6 +224,8 @@ def _merge(rows):
                 bool(old.get("version")), bool(old.get("excerpt"))):
             row, old = old, row
             found[key] = old
+        if row["material"] == "release" and not old.get("event_at") and row.get("event_at"):
+            old["event_at"] = row["event_at"]
         old["discovered_via"] = list(dict.fromkeys(old["discovered_via"] + row["discovered_via"]))
         for field in ("authors", "published_at", "listed_at", "list_day", "heat"):
             if row.get(field) and not old.get(field):
@@ -212,18 +237,21 @@ def fetch(*, now, cursors, queries, progress, cancelled):
     """有主题只做定向检索。并发限四路，结果按来源配置顺序稳定合并。"""
     if now.tzinfo is None:
         raise ValueError("缺少时区")
-    sources = list(_sources(queries))
+    return _scan(list(_sources(queries)), now, cursors, bool(queries), progress, cancelled, 4, 65)
+
+
+def _scan(sources, now, cursors, targeted, progress, cancelled, concurrency, budget):
     if not sources or cancelled():
         return [], []
-    # 75 秒预算内给已在读取的连接留出一次 socket 超时和收尾时间。
-    deadline = monotonic() + 65
+    # 预留一次 socket 超时和收尾时间。
+    deadline = monotonic() + budget
 
     def stop():
         return cancelled() or monotonic() >= deadline
 
     results = {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = {pool.submit(_read, f, now, cursors or {}, bool(queries), stop): i
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        futures = {pool.submit(_read, f, now, cursors or {}, targeted, stop): i
                    for i, f in enumerate(sources)}
         for future in as_completed(futures):
             if cancelled():
@@ -236,3 +264,39 @@ def fetch(*, now, cursors, queries, progress, cancelled):
     batches = [results[i] for i in sorted(results)]
     candidates = _merge(row for rows, _ in batches for row in rows)
     return candidates, [r for _, r in batches]
+
+
+def backfill(*, now, cursors, progress, cancelled):
+    """供初建和每周补查单独调用。只看近 30 天，限三路并发，普通扫描不会调用。"""
+    if now.tzinfo is None:
+        raise ValueError("缺少时区")
+    start = now - timedelta(days=30)
+    months = [now.strftime("%Y-%m")]
+    month = now.replace(day=1)
+    while month.date() > start.date():
+        month = (month - timedelta(days=1)).replace(day=1)
+        months.append(month.strftime("%Y-%m"))
+    arxiv = next(f for f in _sources([]) if f.channel == "arXiv")
+    sources = [
+        Feed("回查 · arXiv", "arXiv", arxiv.url.replace("max_results=60", "start=60&max_results=120"),
+             arxiv.parse, 30, limited="仅补查最新更新的第 61 至 180 条，滚动排序可能变化"),
+        Feed("回查 · HF Papers 月榜", "arXiv", HF + "daily_papers?month=", feeds.hf_papers, 30,
+             pages=tuple(months), limited="月榜抽取近 30 天热度靠前的 20 条，非全量论文"),
+    ]
+    for repo in feeds.REPOS:
+        sources.append(Feed("回查 · " + repo, "GitHub Releases",
+                            "https://github.com/" + repo + "/releases",
+                            partial(feeds.release_history, repo=repo), 30, pages=("/latest", "?page=2"),
+                            limited="只回查最近稳定版与发布历史第二页，未确认完整覆盖"))
+    # 日常扫描已读的官方更新日志可直接复用，回查更早的日常窗口外条目。
+    for url, (product, _, _, parser) in updates.LOGS.items():
+        sources.append(Feed("回查 · " + product + " 更新日志", updates.SOURCE, url, parser, 30))
+
+    def due(feed):
+        try:
+            last = datetime.fromisoformat(cursors[feed.channel])
+            return not last.tzinfo or last > now or last <= now - timedelta(days=7)
+        except (KeyError, ValueError, TypeError):
+            return True
+
+    return _scan([f for f in sources if due(f)], now, cursors, False, progress, cancelled, 3, 28)

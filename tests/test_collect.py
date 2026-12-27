@@ -100,7 +100,7 @@ class CollectTests(unittest.TestCase):
         cursor = "2026-05-30T08:00:00+08:00"
         xml = b"""<feed><entry><updated>2026-06-10T00:00:00Z</updated>
         <link href="https://github.com/openai/codex/releases/tag/v3.1.0-rc1"/>
-        <title>Test</title><content>Changes</content></entry></feed>"""
+        <title>Test</title><content>Enabled the new offline document parser.</content></entry></feed>"""
         with patch.object(net, "get", return_value=xml):
             rows, cov = collect._read(source, NOW, {source.channel: cursor}, False, lambda: False)
         self.assertEqual(rows[0]["version"], "v3.1.0-rc1")
@@ -121,6 +121,72 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(cov["covered"], cov["requested"])
         with self.assertRaises(ValueError):
             list(feeds.xml(b"<!DOCTYPE feed><feed/>", "arXiv"))
+
+
+class BackfillTests(unittest.TestCase):
+    def test_independent_paging_filters_versions_without_claiming_coverage(self):
+        cursor = "2026-06-11T20:00:00+08:00"
+        latest = b"""<meta property="og:url" content="/openai/codex/releases/tag/rust-v1.0">
+        released this <relative-time datetime="2026-05-26T01:00:00Z"></relative-time>
+        <div class="markdown-body">Added selective cancellation of local tasks.</div>"""
+        page = b"""<section data-release-anchor="release-v0.9">
+        <a href="/openai/codex/releases/tag/v0.9">v0.9</a>
+        released this <relative-time datetime="2026-05-18T12:00:00Z"></relative-time>
+        <div class="markdown-body">Release 0.9</div></section>"""
+        calls = []
+
+        def get(url, stop, **kwargs):
+            calls.append(url)
+            if "daily_papers?month=" in url:
+                return json.dumps([{"paper": PAPER}]).encode()
+            if "export.arxiv.org" in url:
+                return ATOM
+            if "openai/codex/releases" in url:
+                return page if "?page=2" in url else latest
+            raise TimeoutError
+
+        with patch.dict(updates._CACHE, clear=True), patch.object(net, "get", side_effect=get):
+            rows, reports = collect.backfill(now=NOW, cursors={"回查 · Gemini API 更新日志": cursor},
+                                             progress=lambda _: None, cancelled=lambda: False)
+        self.assertTrue(any("start=60" in url for url in calls))
+        self.assertTrue(any("month=2026-05" in url for url in calls))
+        self.assertFalse(any("aistudio.google.com" in url or ".atom" in url for url in calls))
+        self.assertTrue(all(r["channel"].startswith("回查 · ") for r in reports))
+        self.assertTrue(all(r["covered"] is None and r["gaps"] for r in reports))
+        self.assertEqual({r["status"] for r in reports}, {"failed", "partial"})
+        release, = [r for r in rows if r["material"] == "release"]
+        self.assertEqual(release["version"], "rust-v1.0")
+        self.assertEqual(release["event_at"], "2026-05-26T01:00:00+00:00")
+        self.assertEqual(len(rows), 2)
+
+    def test_failed_first_page_keeps_other_page_and_gap(self):
+        source = collect.Feed("回查 · HF Papers 月榜", "arXiv", collect.HF, feeds.hf_papers,
+                              30, pages=("first", "second"), limited="有限回看")
+        with patch.object(net, "get", side_effect=[TimeoutError, json.dumps([{"paper": PAPER}])]):
+            rows, report = collect._read(source, NOW, {}, False, lambda: False)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(report["status"], "partial")
+        self.assertIsNone(report["covered"])
+        self.assertTrue(report["gaps"])
+
+    def test_day_only_blog_and_public_path_examples(self):
+        from dawn_papers.publication_cache import check_public
+
+        rss = b"""<rss><channel><item><title>Plugin update</title>
+        <link>https://deepmind.google/blog/demo/</link>
+        <description>Example reads /tmp/demo/notes from the command.</description>
+        <pubDate>2026-06-11</pubDate></item></channel></rss>"""
+        blog, = feeds.xml(rss, "Google DeepMind")
+        self.assertEqual(blog["date_precision"], "day")
+        self.assertEqual(blog["event_at"], "2026-06-11T00:00:00+00:00")
+        self.assertNotIn("/tmp/", blog["excerpt"])
+        check_public(blog)
+
+    def test_cancelled_scan_and_recent_cursors_skip_network(self):
+        with patch.object(net, "get") as get:
+            self.assertEqual(collect.backfill(now=NOW, cursors={}, progress=None, cancelled=lambda: True),
+                             ([], []))
+            get.assert_not_called()
 
 
 class ChangelogTests(unittest.TestCase):

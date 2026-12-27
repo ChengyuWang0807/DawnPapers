@@ -138,6 +138,17 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(refs[0]["excerpt"], "Improved cache use in long prompts.")
         self.assertEqual(self.verify(self.release)[0], refs)
 
+    def test_no_evidence_for_version_only_or_documentation_changes(self):
+        page = ('<meta property="og:url" content="/openai/codex/releases/tag/v2.0">'
+                'released this <relative-time datetime="2024-01-08T12:00:00Z"></relative-time>'
+                '<div class="markdown-body">{}</div>')
+        for text in ("", "Release 2.0 Release 2.0 Release 2.0", "Update README and release notes only",
+                     "Fix documentation on memory support", "Website: https://example.org/releases"):
+            self.get.return_value = page.format(text).encode()
+            self.assertEqual(self.verify(self.release), ([], {}), text)
+        self.get.return_value = page.format("Updated docs. Fixed a crash during loading.").encode()
+        self.assertTrue(self.verify(self.release)[0])
+
     def test_untrusted_address_and_cancellation_do_not_fetch(self):
         self.assertEqual(self.verify(self.release, lambda: True), ([], {}))
         self.release["url"] = "https://github.com.invalid/openai/codex/releases/tag/v2.0"
