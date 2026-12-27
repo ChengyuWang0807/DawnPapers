@@ -382,6 +382,7 @@ class FrontendTests(unittest.TestCase):
             $("sources").dispatchEvent(new Event("change"));
           }
           assert(last().path === "/issues/2026-12-26?epoch=e1" && order() === "k-p,k-r,k-x", "最近一期按刊序");
+          assert($("edition").textContent.includes("普通卡 2 · 短讯 1"), "普通卡和短讯分开统计");
           assert($("newer").disabled && !$("older").disabled, "翻期边界");
           assert(all("#paper-topics button").length === 10, "九方向及全部");
           assert($("stories").innerText.includes("收录于 12.26") && $("stories").innerText.includes("12.20"),
@@ -397,9 +398,15 @@ class FrontendTests(unittest.TestCase):
           topic("AI Infra");
           source("GitHub Releases");
           assert(order() === "k-r" && calls.length === 2, "本地交集筛选");
+          document.querySelector("#stories .expand").click();
+          const notes = document.querySelector("#detail .proof-list").textContent;
+          assert(notes.includes("2026-12-19 17:00 UTC") && notes.includes("2026/12/20 01:00") &&
+                 !notes.includes("发现渠道") && !notes.includes("未独立复现"), "旧卡跨日时区与缺字段");
+          $("detail").close();
           await click("theme");
           await click("older", previous);
           assert(order() === "k-p" && $("older").disabled && !$("newer").disabled, "翻期重置筛选");
+          assert($("edition").textContent.includes("普通卡 1 · 短讯 0"), "翻期重算");
           assert(document.documentElement.classList.contains("night"), "保持夜间模式");
           assert(document.querySelector(".tools a").getAttribute("href") === "/?settings=1", "设置入口");
           responses.push(sample.issue);

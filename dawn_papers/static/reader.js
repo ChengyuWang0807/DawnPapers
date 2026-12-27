@@ -97,9 +97,33 @@ function proofItem(card, evidence, id) {
   return item;
 }
 
+function proofNotes(card) {
+  const notes = [];
+  const channels = new Set();
+  if (Array.isArray(card.discovered_via)) {
+    for (const name of card.discovered_via) {
+      if (typeof name === "string" && name.trim() && name.trim() !== card.source_id) channels.add(name.trim());
+    }
+  }
+  if (channels.size) notes.push("发现渠道　" + [...channels].join("、"));
+  const stamp = card.event_at;
+  if (card.date_precision !== "day" && typeof stamp === "string" &&
+      /T.*(Z|[+-]\d\d:\d\d)$/.test(stamp) && Number.isFinite(Date.parse(stamp))) {
+    const zone = stamp.endsWith("Z") ? "UTC" : "UTC" + stamp.slice(-6);
+    notes.push("原始时间　" + stamp.slice(0, 16).replace("T", " ") + " " + zone,
+      "北京时间　" + eventClock.format(new Date(stamp)));
+  }
+  if (card.material === "paper" || (!card.material && card.source_id === "arXiv")) {
+    notes.push("仅核对论文原文页面，未独立复现实验结果。");
+  }
+  return notes.join("\n");
+}
+
 function proofList(card, evidence) {
   const list = node("details", "credits proof-list");
   list.append(node("summary", "", "核对原文"));
+  const notes = proofNotes(card);
+  if (notes) list.append(node("p", "muted", notes));
   for (const id of new Set(card.evidence_ids)) {
     const item = proofItem(card, evidence, id);
     if (!item) continue;
@@ -113,7 +137,7 @@ function proofList(card, evidence) {
     if (original(item)) row.append(link("原文 ↗", original(item)));
     list.append(row);
   }
-  if (list.childElementCount === 1) list.append(node("p", "muted", "暂无可核对的原文片段。"));
+  if (!list.querySelector(".proof-row")) list.append(node("p", "muted", "暂无可核对的原文片段。"));
   return list;
 }
 
@@ -149,6 +173,27 @@ function annotated(tag, card, field, evidence) {
 const beijing = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit",
 });
+const eventClock = new Intl.DateTimeFormat("zh-CN", {
+  timeZone:"Asia/Shanghai", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",
+});
+
+function editionLabel(day, cards) {
+  const weekday = "日一二三四五六"[new Date(day).getUTCDay()];
+  const briefs = cards.filter(card => card.kind === "brief").length;
+  return "星期" + weekday + " · 普通卡 " + (cards.length - briefs) + " · 短讯 " + briefs;
+}
+
+function queryCutoff(data) {
+  let latest = -Infinity;
+  const times = [...(data.coverage ?? []).map(item => item.requested?.[1]),
+    ...data.sources.map(item => item.checked_at)];
+  for (const time of times) {
+    const end = Date.parse(time);
+    if (end > latest) latest = end;
+  }
+  return Number.isFinite(latest) ? eventClock.format(latest) : "";
+}
+
 function dateLabel(card, day) {
   const date = card.event_at && new Date(card.event_at);
   if (!date || !Number.isFinite(date.getTime())) return "收录于 " + day.slice(5).replace("-", ".");
@@ -500,8 +545,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       if (sources.selectedIndex < 0) sources.selectedIndex = 0;
       get("filters").hidden = false;
       get("filters").append(get("directory"));
-      const weekday = "日一二三四五六"[new Date(day).getUTCDay()];
-      get("edition").textContent = "星期" + weekday + " · " + issue.cards.length + " 条内容";
+      get("edition").textContent = editionLabel(day, issue.cards);
       document.title = day + " · 朝闻道日报";
       filter();
       if (restore) {
@@ -628,6 +672,10 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     const path = "/sources" + scope + (day ? "&day=" + encodeURIComponent(day) : "");
     inspect("catalog", "信息源目录", path, (content, data, box) => {
       content.append(node("p", "muted", (data.day || "暂无日报") + " · 按主出处统计，发现渠道不重复计入。"));
+      const cutoff = data.day && queryCutoff(data);
+      if (cutoff) content.append(node("p", "muted",
+        "本期最近一次查询截止 " + cutoff + "（北京时间）" +
+        (data.coverage?.length ? "\n各渠道的实际覆盖范围和缺口见下方。" : "")));
       for (const item of data.sources) {
         const row = node("div", "source-row");
         const actions = node("div", "source-links");
