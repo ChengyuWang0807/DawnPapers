@@ -1,9 +1,8 @@
 """只读跨期检索。调用方已校验库身份和查询参数。"""
 
 import json
-import os
 
-from . import feedback, reading
+from . import feedback, reading, store
 
 
 PAGE_SIZE = 10
@@ -25,17 +24,69 @@ def _matches(card, words):
     return all(word in text for word in words)
 
 
-def _asset_info(db, directory, key):
-    asset = reading.read_asset(db, directory, key)
-    if asset is None:
-        return None
-    stream, mime, _ = asset
-    with stream:
-        info = os.fstat(stream.fileno())
-        return (info.st_dev, info.st_ino), mime, info.st_size
+class _Files:
+    """仅在一次查询内复用目录与文件元数据。真正打开附件仍走 reading 的完整检查。"""
+
+    def __init__(self, db, directory):
+        self.db, self.root = db, directory
+        self.paths = None
+        self.dirs = set()
+        self.checked = {}
+        self.verified = set()
+        self.strict = False
+
+    def info(self, key):
+        if key not in self.checked:
+            try:
+                self.checked[key] = self._stat(key)
+            except (OSError, ValueError, RuntimeError):
+                self.checked[key] = None
+        info = self.checked[key]
+        if self.strict and info and info[1] == "application/pdf" and not self.verify_pdf(key):
+            return None
+        return info
+
+    def _stat(self, key):
+        if not reading._valid_id(key):
+            return None
+        if self.paths is None:
+            self.paths = dict(self.db.execute("SELECT asset_id,path FROM assets"))
+        relative = self.paths.get(key)
+        if not isinstance(relative, str) or any(c in relative for c in "\\:\0"):
+            return None
+        # 同 reading._asset_path，只统计根目录下无链接的普通文件。逐层拒绝跳转。
+        path = self.root
+        for part in relative.split("/"):
+            if not part or part.endswith((".", " ")):
+                return None
+            if path not in self.dirs:
+                reading._check_directory(path)
+                if path == self.root and path.resolve(strict=True) != self.root:
+                    return None
+                self.dirs.add(path)
+            path /= part
+            if path.is_reserved():
+                return None
+        mime = {".pdf": "application/pdf", ".png": "image/png"}.get(path.suffix.lower())
+        if mime:
+            info = store._check_file(path)
+            return (info.st_dev, info.st_ino), mime, info.st_size
+
+    def verify_pdf(self, key):
+        if key in self.verified:
+            return True
+        resource = reading.read_asset(self.db, self.root, key)
+        if resource:
+            stream, mime, _ = resource
+            stream.close()
+            if mime == "application/pdf":
+                self.verified.add(key)
+                return True
+        self.checked[key] = None
+        return False
 
 
-def _attachments(db, directory, refs, checked):
+def _attachments(refs, files):
     pdf = None
     attached = {}
     for ref in refs:
@@ -43,9 +94,7 @@ def _attachments(db, directory, refs, checked):
             asset_id = ref.get(field)
             if not asset_id:
                 continue
-            if asset_id not in checked:
-                checked[asset_id] = _asset_info(db, directory, asset_id)
-            info = checked[asset_id]
+            info = files.info(asset_id)
             if info is None or info[1] != mime:
                 continue
             identity, _, size = info
@@ -64,12 +113,25 @@ def _issues(db):
 
 def search(db, directory, params):
     """按收录日倒序、期内原刊序检索。统计覆盖所有匹配卡片。"""
+    assets = _Files(db, directory)
+    for _ in range(2):
+        result = _page(db, params, assets)
+        # 仅打开最终页的 PDF。若权限不足或刚被替换，排除失败编号后重选备用附件和页码。
+        keys = {item["asset_id"] for item in result["items"] if item["asset_id"]}
+        failed = {key for key in keys if not assets.verify_pdf(key)}
+        if not failed:
+            return result
+    # 连续两次补页都遇到不可打开的 PDF，按实际打开结果完成一次筛选，防止反复扫描全年。
+    assets.strict = True
+    return _page(db, params, assets)
+
+
+def _page(db, params, assets):
     words = (params.get("q") or "").casefold().split()
     view = params.get("view") or "all"
     requested = params.get("page", 1)
     sources = set()
-    checked = {}  # 本次查询内按附件编号复用检查结果
-    files = {}    # 不同编号可能指向同一文件，按已打开文件的身份计数
+    files = {}    # 不同编号可能指向同一文件，按文件身份计数
     items = []
     total, page = 0, 1
 
@@ -78,7 +140,8 @@ def search(db, directory, params):
         sources.update(card["source_id"] for card in cards)
         if params.get("day") and day != params["day"]:
             continue
-        states = feedback.read_feedback(db, [card["card_id"] for card in cards])
+        states = (feedback.read_feedback(db, [card["card_id"] for card in cards])
+                  if view != "all" else {})
         evidence = {ref["evidence_id"]: ref for ref in issue["evidence"]}
         for card in cards:
             if params.get("direction") and params["direction"] != card.get("direction"):
@@ -86,16 +149,16 @@ def search(db, directory, params):
             if params.get("source_id") and params["source_id"] != card["source_id"]:
                 continue
             key = card["card_id"]
-            state = states.get(key) or feedback.empty_feedback(key)
-            if view == "favorite" and not state["favorite"]:
+            state = states.get(key)
+            if view == "favorite" and not (state and state["favorite"]):
                 continue
-            if view in ("interested", "dismissed") and state["interest"] != view:
+            if view in ("interested", "dismissed") and not (state and state["interest"] == view):
                 continue
             if not _matches(card, words):
                 continue
 
             refs = [evidence[ref] for ref in card["evidence_ids"]]
-            pdf, attached = _attachments(db, directory, refs, checked)
+            pdf, attached = _attachments(refs, assets)
             if params.get("pdf") and pdf is None:
                 continue
             files.update(attached)
@@ -109,6 +172,11 @@ def search(db, directory, params):
                 items.append({"day": day, "card": card, "feedback": state,
                               "asset_id": pdf, "url": refs[0]["url"]})
 
+    if view == "all":
+        states = feedback.read_feedback(db, [item["card"]["card_id"] for item in items])
+        for item in items:
+            key = item["card"]["card_id"]
+            item["feedback"] = states.get(key) or feedback.empty_feedback(key)
     return {"items": items, "total": total, "page": page, "page_size": PAGE_SIZE,
             "sources": sorted(sources),
             "pdf_count": sum(mime == "application/pdf" for mime, _ in files.values()),

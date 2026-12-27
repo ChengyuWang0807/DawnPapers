@@ -37,12 +37,23 @@ def read_feedback(db, card_ids):
     return result
 
 
+def _has_card(db, card_id):
+    if not _has_table(db, "issues"):
+        return False
+    # 登刊记录只用于定位，仍核实该期正文。旧样刊没有登刊记录，沿用跨期查找。
+    day = None
+    if _has_table(db, "publication_log"):
+        day = db.execute("SELECT day FROM publication_log WHERE card_id=? LIMIT 1", (card_id,)).fetchone()
+    sql = """SELECT 1 FROM issues, json_each(issues.body, '$.cards') AS card
+             WHERE json_extract(card.value, '$.card_id') = ?"""
+    if day:
+        return db.execute(sql + " AND issues.day=? LIMIT 1", (card_id, day[0])).fetchone() is not None
+    return db.execute(sql + " LIMIT 1", (card_id,)).fetchone() is not None
+
+
 def update_feedback(db, card_id, changes, expected, operation_id):
     """在调用方的写事务内校验卡片和全部目标字段的修订号，再追加实际变化。"""
-    if not _has_table(db, "issues") or not db.execute("""
-        SELECT 1 FROM issues, json_each(issues.body, '$.cards') AS card
-        WHERE json_extract(card.value, '$.card_id') = ? LIMIT 1
-    """, (card_id,)).fetchone():
+    if not _has_card(db, card_id):
         raise KeyError(card_id)
 
     state = read_feedback(db, [card_id]).get(card_id, empty_feedback(card_id))

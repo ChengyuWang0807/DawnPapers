@@ -40,6 +40,16 @@ class FeedbackTests(unittest.TestCase):
                     feedback.update_feedback(db, "unknown", {"favorite": True}, {"favorite": 0}, "op")
                 self.assertFalse(self.has_table(db))
 
+    def test_log_does_not_grant_feedback_on_missing_card_or_hide_old_sample(self):
+        self.install()
+        with store.open_library(self.root, writable=True) as (db, _):
+            db.execute("CREATE TABLE publication_log(day TEXT, card_id TEXT)")
+            db.execute("INSERT INTO publication_log VALUES ('2026-12-20', 'unknown')")
+            with self.assertRaises(KeyError):
+                feedback.update_feedback(db, "unknown", {"favorite": True}, {"favorite": 0}, "op1")
+            state = feedback.update_feedback(db, "a", {"favorite": True}, {"favorite": 0}, "op2")
+            self.assertTrue(state["favorite"])
+
     @staticmethod
     def has_table(db):
         return db.execute("SELECT 1 FROM sqlite_schema WHERE name='feedback_changes'").fetchone()
