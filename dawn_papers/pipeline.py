@@ -1,0 +1,317 @@
+"""收集、筛选、核验和出刊共用同一条路径。网页和命令行只负责提交任务。"""
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import ai, artifacts, collect, evidence, publication, reading
+from .jobs import Stopped
+from .service import SetupError
+
+BATCH_SIZE = 5
+
+
+def _record(task, result):
+    if result.get("warning"):
+        task.warning(result["warning"])
+    usage = dict(task.job["usage"])
+    for key, value in (result.get("usage") or {}).items():
+        if type(value) is int and value >= 0 and str(key).endswith("tokens"):
+            usage[key] = usage.get(key, 0) + value
+    if usage != task.job["usage"]:
+        task.update(usage=usage)
+
+
+def _shortlist(rows, count):
+    """限制同作品反复占位，给论文、工程、模型和产品消息都留下进入精排的机会。"""
+    selected, others = [], []
+    kinds, works = set(), set()
+    for row in rows:
+        if row["work_id"] in works:
+            continue
+        works.add(row["work_id"])
+        key = row["material"]
+        if key in kinds:
+            others.append(row)
+        else:
+            kinds.add(key)
+            selected.append(row)
+    return (selected + others)[:count]
+
+
+def _queries(context):
+    if context["topic"]:
+        return [context["topic"]]
+    phrases = {
+        "模型架构": "large language model architecture",
+        "模型训练": "language model self improvement",
+        "模型推理": "efficient LLM inference", "AI Infra": "LLM serving",
+        "Agent": "agent harness", "上下文工程": "context engineering",
+        "多模态": "multimodal reasoning", "具身智能": "vision language action",
+        "AI 产品": "AI coding assistant",
+    }
+    recent = [f["direction"] for f in context["feedback"] if f.get("interest") == "interested"]
+    enabled = context["directions"]
+    return [phrases[d] for d in dict.fromkeys(recent + enabled) if d in enabled and d in phrases][:3]
+
+
+def _time(item):
+    for field in ("event_at", "published_at", "updated_at", "listed_at", "listed_day"):
+        if item.get(field):
+            return item[field]
+    return ""
+
+
+class Editor:
+    def __init__(self, task):
+        self.task = task
+        self.attempted = set()
+        self.seen = set()
+        self.touched = False
+        self.failed_checks = 0
+        self.model_failed = False
+        self.empty_reason = ""
+        self.delta = 0
+        self.queries = []
+        self.append = task.job["action"] == "append"
+        self.draft = task.job["draft"]
+        self.day = task.day
+        self.context = {}
+        self.pool = []
+
+    def read(self):
+        task = self.task
+        with task.transaction() as (db, folder, lib):
+            snap = publication.snapshot(db, self.day)
+            self.pool = publication.pool(db, self.day, used=snap["used"])
+            self.cursors = snap["cursors"]
+            self.original = snap["issue"]
+            self.settings = lib.settings
+            self.context = dict(day=self.day, directions=lib.settings["directions"],
+                                research_preference=lib.settings["research_preference"],
+                                feedback=snap["feedback"], topic=task.job["topic"], target=task.remaining,
+                                allow_briefs=not self.append and "AI 产品" in lib.settings["directions"])
+            self.directory = folder
+            self.previous = snap["previous"]
+        self.seen.update(i["event_id"] for i in self.pool)
+
+    def scan(self, queries):
+        task = self.task
+        task.update(stage="补搜公开来源" if queries else "采集公开来源", message="")
+        batch, coverage = collect.fetch(now=task.clock(), cursors=self.cursors,
+                                        queries=queries, progress=task.progress, cancelled=task.cancelled)
+        rows, skipped = artifacts.prepare(batch, task.clock())
+        if skipped:
+            task.warning(f"{skipped} 条候选缺少有效出处或元数据，已跳过。")
+        with task.transaction(write=True) as (db, _, _):
+            publication.remember(db, self.day, rows, coverage, targeted=bool(queries))
+            task.job["coverage"].extend(coverage)
+        self.read()
+        task.update(found=len(self.seen))
+        failed = sum(c["status"] == "failed" for c in coverage)
+        if failed:
+            task.warning(f"{failed} 个采集渠道暂不可用，可在来源中查看。")
+
+    def verify(self, row):
+        task = self.task
+        if task.cancelled():
+            raise Stopped
+        if artifacts.reusable(self.directory, row):
+            return row
+        item = {k: v for k, v in row.items() if k not in ("evidence", "assets", "written")}
+        try:
+            with TemporaryDirectory(prefix="dawn-evidence-") as root:
+                temp = Path(root).resolve()
+                refs, assets = evidence.verify(item, temp, cancelled=task.cancelled)
+                if not refs:
+                    raise ValueError("未能核实原文。")
+                if item["material"] == "paper" and not assets:
+                    raise ValueError("缺少可用的 PDF。")
+                with task.transaction(write=True) as (db, directory, _):
+                    published = artifacts.archive(directory, temp, item, assets)
+                    item.update(evidence=refs, assets=published, verification="verified")
+                    if not artifacts.reusable(directory, item):
+                        raise ValueError("原文或证据格式无效。")
+                    publication.remember(db, self.day, [item], [])
+            return item
+        except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+            self.failed_checks += 1
+            return None
+        finally:
+            task.update(checked=task.job["checked"] + 1)
+
+    def briefs(self):
+        if not self.context["allow_briefs"]:
+            return
+        task = self.task
+        pending = [i for i in self.pool if i.get("kind") == "brief" and not i.get("evidence")]
+        pending.sort(key=_time, reverse=True)
+        # 同时检查产品权益的原始消息和状态更新，避免大量故障公告挤掉产品消息。
+        news = [i for i in pending if not i["source_id"].endswith("Status")]
+        status = [i for i in pending if i["source_id"].endswith("Status")]
+        pending = news[:4] + status[:3]
+        if pending:
+            task.update(stage="核对产品公告", message="", total=task.job["total"] + len(pending))
+            for item in pending:
+                self.verify(item)
+            self.read()
+
+    def publish(self, complete):
+        task = self.task
+        entries, cached = [], []
+        for item, written in complete:
+            try:
+                entry = artifacts.entry(item, written)
+            except (KeyError, ValueError, TypeError):
+                self.failed_checks += 1
+                continue
+            entries.append(entry)
+            cached.append(dict(item, written=written))
+        with task.transaction(write=True) as (db, directory, _):
+            publication.remember(db, self.day, cached, [])
+            result = publication.publish(db, directory, self.day, entries, task.job["coverage"],
+                                         append=self.append, draft=self.draft, limit=task.remaining)
+            if not result["changed"]:
+                return
+            task.job["saved"] += result["saved"]
+            task.job["briefs"] += result["briefs"]
+            if not task.job["first_new_card_id"]:
+                task.job["first_new_card_id"] = result["first_new_card_id"]
+            if self.draft:
+                task.job["pdf_count"] += sum(1 for e in entries[:result["saved"]] if e["assets"])
+            else:
+                before = {c["card_id"] for c in (self.original or {}).get("cards", [])}
+                self.original = reading.read_issue(db, directory, self.day)
+                task.job["pdf_count"] += sum(1 for e in entries if e["assets"]
+                                               and e["card"]["card_id"] not in before
+                                               and any(c["card_id"] == e["card"]["card_id"]
+                                                       for c in self.original["cards"]))
+            self.touched = True
+            self.delta += result["saved"] + result["briefs"]
+        if not self.draft:
+            self.export()
+
+    def export(self):
+        task = self.task
+        task.update(stage="保存离线日报和单篇总结", message="")
+        try:
+            export = task.manager.export(task.epoch, self.day)
+            if export["failed"] or export["warnings"]:
+                task.warning("正文已保存，部分离线文件需要在资料库中重新导出。")
+        except SetupError:
+            task.warning("正文已保存，离线副本未完成，请从资料库重新导出。")
+
+    def compose(self, items):
+        task = self.task
+        for offset in range(0, len(items), BATCH_SIZE):
+            if not task.remaining and not any(i["kind"] == "brief" for i in items[offset:]):
+                break
+            batch = items[offset:offset + BATCH_SIZE]
+            checked = []
+            task.update(stage="核验原文", message="", total=task.job["total"] + sum(
+                not artifacts.reusable(self.directory, i) for i in batch))
+            for item in batch:
+                self.attempted.add(item["event_id"])
+                verified = self.verify(item)
+                if verified:
+                    checked.append(verified)
+            if not checked:
+                continue
+            task.update(stage="根据原文写卡", message="")
+            results = ai.write_cards(checked, dict(self.context, target=len(checked)),
+                                     progress=task.progress, cancelled=task.cancelled)
+            _record(task, results)
+            cards = {c["event_ids"][0]: c for c in results["cards"] if c.get("event_ids")}
+            if len(cards) < len(checked):
+                self.failed_checks += len(checked) - len(cards)
+            if not cards and results.get("warning") and "模型调用" in results["warning"]:
+                self.model_failed = True
+                break
+            task.update(stage="保存卡片", message="")
+            self.publish([(i, cards[i["event_id"]]) for i in checked if i["event_id"] in cards])
+
+    def candidates(self):
+        self.context["target"] = self.task.remaining
+        rows = [c for c in self.pool if c["event_id"] not in self.attempted
+                and (self.task.remaining or c["kind"] == "brief")]
+        return ai.rank(rows, self.context)
+
+    def select(self):
+        task = self.task
+        ranked = self.candidates()
+        if not ranked:
+            return
+        task.update(stage="筛选候选", message="")
+        choices = _shortlist(ranked, max(20, task.remaining * 2))
+        by_id = {i["event_id"]: i for i in choices}
+        result = ai.select(choices, self.context, progress=task.progress, cancelled=task.cancelled)
+        _record(task, result)
+        self.queries = result.get("queries") or self.queries
+        if result["outcome"] == "fallback":
+            self.model_failed = True
+        if result.get("reason"):
+            self.empty_reason = result["reason"]
+        items = []
+        for chosen in result["selected"]:
+            item = by_id[chosen["event_id"]]
+            items.append(dict(item, direction=chosen.get("direction") or item["direction"]))
+        if not self.model_failed:
+            items.extend(by_id[k] for k in result.get("alternates", []) if k in by_id)
+        self.attempted.update(by_id)
+        self.compose(items)
+        self.read()
+
+    def run(self):
+        task = self.task
+        self.read()
+        task.update(found=len(self.seen))
+        if not self.append:
+            self.scan([])
+            self.briefs()
+        if self.append or task.job["attempt"] > 1:
+            ready = [i for i in self.candidates() if i.get("written")
+                     and artifacts.reusable(self.directory, i)]
+            if ready and task.remaining:
+                self.compose(ready[:task.remaining])
+                self.read()
+        if not self.model_failed:
+            self.select()
+        # 在本期仍有其他未选候选时，先用本地资料补缺；一次操作最多一轮联网定向补搜。
+        if task.remaining and not self.model_failed and self.candidates():
+            self.select()
+        if task.remaining and not self.model_failed:
+            if not self.queries and not self.context["topic"]:
+                task.update(stage="拟定补搜词", message="")
+                empty = ai.select([], self.context, progress=task.progress, cancelled=task.cancelled)
+                _record(task, empty)
+                self.queries = empty.get("queries")
+                self.model_failed = empty["outcome"] == "fallback"
+            if not self.model_failed:
+                terms = self.queries or _queries(self.context)
+                if terms:
+                    self.scan(terms[:3])
+                    self.select()
+        if task.job["coverage"] and not self.touched and self.original:
+            self.publish([])
+        if self.failed_checks:
+            task.warning(f"{self.failed_checks} 条原文或正文未通过核验，未刊出。")
+        if task.cancelled():
+            raise Stopped
+        if self.draft and self.touched:
+            task.update(first_new_card_id=None)
+        outages = [r for r in task.job["coverage"] if r["status"] == "failed"]
+        if self.model_failed and (task.remaining or not self.touched):
+            return "failed", "模型未完成筛选或写作，已保留核实过的资料。请检查 Codex 登录后重试。"
+        if task.remaining and (outages or self.failed_checks):
+            return "failed", "部分来源或原文暂不可用，可重试补齐本次缺额。"
+        if task.remaining:
+            return "done", self.empty_reason or "本次没有更多符合要求且可核实的内容。"
+        if not self.delta:
+            if outages and len(outages) == len(task.job["coverage"]):
+                return "failed", "暂时无法连接公开来源，原日报已保留。"
+            return "done", "已检查更新，原有正文保留。可通过追加查看其他候选。"
+        return "done", "已准备次日日报。" if self.draft else "内容已保存，可以阅读。"
+
+
+def generate(task):
+    return Editor(task).run()

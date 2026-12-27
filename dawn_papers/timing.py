@@ -1,0 +1,125 @@
+"""本库的高级时间和本机计划分开保存。仅用户明确启用时更改 Windows 计划。"""
+
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+from . import jobs, schedule, service, windows_tasks
+from .service import SetupError
+
+
+def validate(advanced):
+    if advanced is None:
+        return None
+    if (not isinstance(advanced, dict)
+            or advanced.keys() != {"evening", "morning", "retry_minutes", "retries"}
+            or not isinstance(advanced["evening"], str) or not isinstance(advanced["morning"], str)
+            or not re.fullmatch(r"(?:1[89]|2[0-3]):[0-5][0-9]", advanced["evening"])
+            or not re.fullmatch(r"(?:0[0-9]|1[01]):[0-5][0-9]", advanced["morning"])
+            or type(advanced["retry_minutes"]) is not int or not 1 <= advanced["retry_minutes"] <= 1440
+            or type(advanced["retries"]) is not int or not 0 <= advanced["retries"] <= 96):
+        raise SetupError("invalid_input", "请检查前夜和清晨时刻、重试间隔（1～1440 分钟）和次数（0～96）。")
+    return advanced
+
+
+def preferences(db):
+    if jobs._table(db, "timing"):
+        row = db.execute("SELECT body FROM timing WHERE id=1").fetchone()
+        if row:
+            return validate(json.loads(row[0]))
+
+
+def _save(db, prefs):
+    db.execute("CREATE TABLE IF NOT EXISTS timing(id INTEGER PRIMARY KEY,body TEXT NOT NULL)")
+    db.execute("INSERT INTO timing VALUES(1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+               (jobs._json(prefs),))
+
+
+def _spec(settings, prefs):
+    return dict(reading_time=settings["reading_time"] if prefs is None else None, advanced=prefs)
+
+
+def _installed(config):
+    try:
+        data = json.loads((config / "schedule.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (FileNotFoundError, ValueError):
+        pass
+    return {}
+
+
+def _remember(config, data):
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=config, delete=False) as output:
+        path = Path(output.name)
+    try:
+        path.write_text(jobs._json(data), encoding="utf-8")
+        os.replace(path, config / "schedule.json")
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def describe(manager, settings, prefs, *, actual=None):
+    svc = manager.service
+    state = _installed(svc.config_dir) if svc.official else {}
+    enabled = bool(state.get("enabled")) if actual is None else bool(actual.get("enabled"))
+    synced = enabled and state.get("spec") == _spec(settings, prefs)
+    result = dict(official=svc.official, enabled=enabled, synced=synced, next_run=None, advanced=prefs)
+    if not svc.official:
+        result["status"] = "独立体验环境，系统计划未启用"
+    elif actual and not actual.get("ok"):
+        result.update(status=actual["message"], synced=False)
+    elif not enabled:
+        result["status"] = "Windows 计划尚未启用"
+    elif not settings["auto_run"] or not settings["directions"]:
+        result["status"] = "已暂停日常出刊"
+    elif not synced:
+        result["status"] = "已保存本库时间，请更新 Windows 计划"
+    else:
+        upcoming = schedule.next_run(manager.clock(), settings, advanced=prefs)
+        result["status"] = "已启用系统计划，按北京时间准备日报"
+        if upcoming:
+            result["next_run"] = upcoming.isoformat(timespec="minutes")
+    return result
+
+
+def get(manager, epoch, *, check=True):
+    svc = manager.service
+    actual = windows_tasks.status(svc.config_dir) if svc.official and check else None
+    with manager.library(epoch) as (db, _, lib):
+        return describe(manager, lib.settings, preferences(db), actual=actual)
+
+
+def change(manager, body):
+    svc = manager.service
+    action, epoch = body.get("action"), body.get("library_epoch")
+    keys = {"action", "library_epoch"}
+    if action == "save":
+        keys.add("advanced")
+    if (not isinstance(epoch, str) or not epoch.strip() or set(body) != keys
+            or action not in ("save", "install", "remove")):
+        raise SetupError("invalid_input")
+    if action == "save":
+        prefs = validate(body["advanced"])
+        with manager.library(epoch, writable=True) as (db, _, lib):
+            _save(db, prefs)
+            return describe(manager, lib.settings, prefs)
+    if not svc.official:
+        raise SetupError("forbidden", "体验环境不会更改系统计划。")
+    with manager.library(epoch) as (db, _, lib):
+        prefs = preferences(db)
+        if action == "install":
+            if not lib.settings["auto_run"] or not lib.settings["directions"]:
+                raise SetupError("invalid_input", "请先开启自动运行并至少选一个方向，再启用计划。")
+            state = windows_tasks.install(svc.config_dir, sys.executable, service.ROOT,
+                                          lib.settings, advanced=prefs)
+        else:
+            state = windows_tasks.remove(svc.config_dir)
+        if not state.get("ok"):
+            raise SetupError("unavailable", state["message"])
+        _remember(svc.config_dir, dict(enabled=bool(state["enabled"]), spec=_spec(lib.settings, prefs)))
+        return describe(manager, lib.settings, prefs, actual=state)

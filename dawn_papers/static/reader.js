@@ -120,6 +120,7 @@ const beijing = new Intl.DateTimeFormat("zh-CN", {
 function dateLabel(card, day) {
   const date = card.event_at && new Date(card.event_at);
   if (!date || !Number.isFinite(date.getTime())) return "收录于 " + day.slice(5).replace("-", ".");
+  if (card.date_precision === "day") return card.event_at.slice(5, 10).replace("-", ".") + " 公告";
   if (card.kind === "brief") return timeLabel(card.event_at).replace("/", ".") + " 北京时间";
   return beijing.format(date).replace("/", ".");
 }

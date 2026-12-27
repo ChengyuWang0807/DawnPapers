@@ -96,6 +96,7 @@ Path('result.json').write_text('{"cards":[]}', encoding='utf-8')
             self.assertFalse(root.exists())
             self.assertNotIn("中文资料", " ".join(args))
             self.assertEqual(args[-1], "-")
+            self.assertIn("suppress_unstable_features_warning=true", args)
             for key, value in (("--sandbox", "read-only"), ("--web-search", "disabled"),
                                ("--cd", str(root)), ("--ask-for-approval", "never")):
                 self.assertEqual(args[args.index(key) + 1], value)

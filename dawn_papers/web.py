@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import reading, store
+from . import catalog, jobs, reading, store, timing
 from .service import SetupError, SetupService, STORAGE_ERRORS
 
 
@@ -110,10 +110,14 @@ def _library_params(request):
 
 def create_app(config_dir=None, picker=None, opener=None):
     """测试显式传入独立配置目录与无参选择器，取消返回 None 或空字符串。"""
+    official = config_dir is None
     if config_dir is None:
         config_dir = Path(os.environ["LOCALAPPDATA"]) / "DawnPapers"
-    service = SetupService(config_dir, choose_directory if picker is None else picker, opener)
+    service = SetupService(config_dir, choose_directory if picker is None else picker, opener, official=official)
+    tasks = jobs.Jobs(service)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+
+    app.state.jobs = tasks
 
     @app.middleware("http")
     async def same_origin(request, call_next):
@@ -132,15 +136,79 @@ def create_app(config_dir=None, picker=None, opener=None):
 
     @app.get("/bootstrap")
     def bootstrap():
-        return JSONResponse(service.bootstrap(), headers={"X-Session-Token": service.token})
+        return JSONResponse(tasks.bootstrap(), headers={"X-Session-Token": service.token})
+
+    @app.get("/schedule")
+    def schedule(request: Request):
+        if set(request.query_params) != {"epoch"}:
+            raise SetupError("invalid_input")
+        return timing.get(tasks, _epoch(request))
+
+    @app.post("/schedule")
+    async def apply_schedule(request: Request):
+        if request.query_params:
+            raise SetupError("invalid_input")
+        return await run_in_threadpool(timing.change, tasks, await _body(request))
+
+    @app.get("/tasks")
+    def status(request: Request):
+        if set(request.query_params) != {"epoch"}:
+            raise SetupError("invalid_input")
+        return tasks.status(_epoch(request))
+
+    @app.get("/tasks/{job_id}")
+    def task(request: Request, job_id: str):
+        if not reading._valid_id(job_id):
+            raise SetupError("invalid_input")
+        return tasks.status(_epoch(request), job_id)
+
+    @app.post("/tasks")
+    async def submit(request: Request):
+        if request.query_params:
+            raise SetupError("invalid_input")
+        body = await _body(request)
+        if {"topic", "count"} & body.keys() and body.get("action") != "append":
+            raise SetupError("invalid_input")
+        topic = body.pop("topic", "")
+        batch = body.pop("count", None)
+        if not isinstance(topic, str) or (topic and not topic.strip()):
+            raise SetupError("invalid_input")
+        return await run_in_threadpool(tasks.submit, body, topic=topic, batch=batch)
+
+    @app.post("/tasks/{job_id}/{operation}")
+    async def control(request: Request, job_id: str, operation: str):
+        if request.query_params:
+            raise SetupError("invalid_input")
+        return await run_in_threadpool(tasks.control, job_id, operation, await _body(request))
+
+    @app.get("/sources")
+    def sources(request: Request):
+        params = request.query_params
+        day = params.get("day", tasks.today())
+        if set(params) - {"day", "epoch"} or len(params.getlist("day")) > 1 or not reading._valid_day(day):
+            raise SetupError("invalid_input")
+        if day > tasks.today():
+            raise SetupError("not_found")
+        return service.read(catalog.sources, day, _epoch(request), allow_empty=True)
+
+    @app.get("/storage")
+    def storage(request: Request):
+        if set(request.query_params) != {"epoch"}:
+            raise SetupError("invalid_input")
+        return service.read(catalog.storage, None, _epoch(request), allow_empty=True)
 
     @app.get("/issues/{day:path}")
     def issue(day: str, request: Request):
-        return JSONResponse(service.issue(day, _epoch(request)))
+        epoch = _epoch(request)
+        if day == tasks.today():
+            tasks.release(epoch)
+        return JSONResponse(service.issue(day, epoch))
 
     @app.get("/library")
     def search(request: Request):
-        return JSONResponse(service.search(_library_params(request), _epoch(request)))
+        params, epoch = _library_params(request), _epoch(request)
+        tasks.release(epoch)
+        return JSONResponse(service.search(params, epoch))
 
     @app.api_route("/assets/{asset_id:path}", methods=["GET", "HEAD"])
     def asset(asset_id: str, request: Request):

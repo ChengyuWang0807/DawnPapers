@@ -1,0 +1,125 @@
+"""一次到期检查。仅供已显式启用的正式入口使用。无常驻轮询、无后台注册。"""
+
+from datetime import datetime, timedelta
+import json
+import os
+import subprocess
+from pathlib import Path
+from uuid import uuid4
+
+from . import jobs, schedule, timing, windows_tasks
+from .service import SetupError
+
+
+def _last(db, key):
+    if not jobs._table(db, "jobs"):
+        return None
+    row = db.execute("SELECT body FROM jobs WHERE json_extract(body, '$.automatic_key')=? "
+                     "ORDER BY seq DESC LIMIT 1", (key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def _notice():
+    """用当前用户的通知区域显示一次短消息。无文件路径、无正文，不打开浏览器。"""
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = """
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$icon = New-Object System.Windows.Forms.NotifyIcon
+try {
+  $icon.Icon = [System.Drawing.SystemIcons]::Information
+  $icon.Visible = $true
+  $icon.ShowBalloonTip(4000, '朝闻道', '今天的日报已准备好，可以阅读了。', 'Info')
+  Start-Sleep -Seconds 5
+} finally { $icon.Dispose() }
+"""
+    subprocess.Popen([str(shell), "-NoProfile", "-NonInteractive", "-Command", script],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def _notify(manager, epoch, day, notify):
+    if day != manager.today():
+        return
+    with manager.library(epoch, writable=True) as (db, _, lib):
+        if (not manager.service.official or day not in lib.issue_days or not lib.settings["notify"]
+                or not lib.settings["auto_run"] or not lib.settings["directions"]):
+            return
+        db.execute("CREATE TABLE IF NOT EXISTS notified(day TEXT PRIMARY KEY)")
+        if not db.execute("SELECT 1 FROM notified WHERE day=?", (day,)).fetchone():
+            try:
+                notify()
+            except OSError:
+                return
+            db.execute("INSERT INTO notified VALUES(?)", (day,))
+
+
+def _retry_due(job, advanced, now):
+    retries = (advanced or {}).get("retries", 2)
+    minutes = (advanced or {}).get("retry_minutes", 15)
+    if job["attempt"] > retries:
+        return False
+    return datetime.fromisoformat(job["updated_at"]) + timedelta(minutes=minutes) <= now
+
+
+def _process(manager, epoch, stage):
+    day = stage["day"]
+    draft = day > manager.today()
+    key = ".".join((epoch, day, stage["stage"]))
+    if not draft:
+        manager.release(epoch)
+    with manager.library(epoch) as (db, directory, lib):
+        if not lib.settings["auto_run"] or not lib.settings["directions"]:
+            return
+        advanced = timing.preferences(db)
+        if stage not in schedule.plan(manager.clock(), lib.settings, advanced=advanced):
+            return
+        last = jobs._load(db)
+        jobs._recover(last, directory, epoch)
+        if last and last["status"] == "running":
+            return
+        previous = _last(db, key)
+        if previous:
+            jobs._recover(previous, directory, epoch)
+            if previous["status"] not in ("failed", "retry_wait"):
+                return
+            if not _retry_due(previous, advanced, manager.clock()):
+                return
+        # 夜间关机，凌晨开机已有可读内容时，不必重跑昨晚的准备。
+        if day in lib.issue_days and stage["stage"] == "evening":
+            return
+        issue = jobs.reading.read_issue(db, directory, day) if day in lib.issue_days else None
+        revision = issue["revision"] if issue else 0
+        attempt = previous["attempt"] if previous else 0
+    request = dict(library_epoch=epoch, request_id="scheduled-" + uuid4().hex)
+    if previous and previous["job_id"] == last["job_id"] and previous["draft"] == draft:
+        return manager.control(previous["job_id"], "retry", request, wait=True)
+    return manager.submit(dict(request, day=day, action="generate", revision=revision),
+                          automatic_key=key, draft=draft, wait=True, attempt=attempt + 1)
+
+
+def check_due(manager, *, notify=_notice):
+    """先保障当天有内容，再准备次日。每次触发只做本库尚未完成的阶段。"""
+    svc = manager.service
+    if not svc.official or not timing._installed(svc.config_dir).get("enabled"):
+        return []
+    state = svc.bootstrap()
+    if state.get("state") != "ready":
+        return []
+    epoch = state["library_epoch"]
+    results = []
+    try:
+        with manager.library(epoch) as (db, _, lib):
+            due = schedule.plan(manager.clock(), lib.settings, advanced=timing.preferences(db))
+        for stage in due:
+            if not timing._installed(svc.config_dir).get("enabled"):
+                break
+            job = _process(manager, epoch, stage)
+            if job:
+                results.append(job)
+            if stage["stage"] == "morning":
+                _notify(manager, epoch, stage["day"], notify)
+    except SetupError as exc:
+        if exc.status not in (409, 503):
+            raise
+    return results

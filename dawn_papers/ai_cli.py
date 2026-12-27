@@ -80,6 +80,9 @@ def _command(exe, root):
         "--ignore-user-config", "--no-subagents", "--no-read-memories",
         "--sandbox", "read-only", "--web-search", "disabled", "--skip-git-repo-check",
         "--enable", "skip_host_skill_discovery", "-c", "project_doc_max_bytes=0",
+        # 启动时已知的实验功能告知会占用 error 事件。让 CLI 自己省略这条告知，
+        # 其余错误与非编辑工具事件仍逐一拒收。
+        "-c", "suppress_unstable_features_warning=true", "--effort", "low",
         "-c", "mcp_servers={}", "-c", 'shell_environment_policy.inherit="none"',
     ]
     for feature in _DISABLED:

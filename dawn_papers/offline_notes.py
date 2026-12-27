@@ -64,7 +64,9 @@ def render_note(day, card, evidence_by_id, note_path) -> str:
     dates = ["收录日 " + _text(day)]
     try:
         event = datetime.fromisoformat(card.get("event_at"))
-        if event.tzinfo:
+        if card.get("date_precision") == "day":
+            dates.append(f"公告日期 {event:%Y-%m-%d}")
+        elif event.tzinfo:
             dates.append(f"事件日期 {event.astimezone(_BEIJING):%Y-%m-%d}（北京时间）")
     except (TypeError, ValueError, OverflowError):
         pass

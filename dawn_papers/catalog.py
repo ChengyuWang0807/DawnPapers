@@ -1,0 +1,84 @@
+"""只读来源目录与空间统计。所有统计按当前资料库重算，不另存一套索引。"""
+
+import os
+import shutil
+import stat
+
+from . import library, offline_evidence, reading, store
+
+
+def _bytes(root):
+    try:
+        reading._check_directory(root)
+    except FileNotFoundError:
+        return 0
+    total = 0
+    with os.scandir(root) as entries:
+        for item in entries:
+            info = item.stat(follow_symlinks=False)
+            if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                total += _bytes(root / item.name)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                total += info.st_size
+    return total
+
+
+def storage(db, directory, key):
+    return dict(path=str(directory), free_bytes=shutil.disk_usage(directory).free,
+                database_bytes=store._check_file(directory / store.DATABASE).st_size,
+                **{name + "_bytes": _bytes(directory / name) for name in ("files", "reports", "work")})
+
+
+def sources(db, directory, day):
+    from . import jobs, publication
+
+    entries, coverage, leads = {}, {}, []
+
+    def entry(key):
+        return entries.setdefault(key, dict(source_id=key, count=0, total=0, publishers=set(),
+                                            channels=set(), status="unknown", url=None,
+                                            message="", checked_at=None))
+
+    for date, issue in library._issues(db):
+        refs = {r["evidence_id"]: r for r in issue["evidence"]}
+        for card in issue["cards"]:
+            record = entry(card["source_id"])
+            record["total"] += 1
+            record["count"] += int(date == day)
+            ref = refs.get(card["evidence_ids"][0], {})
+            if date == day or not record["url"]:
+                record["url"] = offline_evidence.web_url(ref.get("url"))
+            if card.get("publisher"):
+                record["publishers"].add(card["publisher"])
+            if date == day:
+                record["channels"].update(card.get("discovered_via", []))
+        if date == day:
+            for row in issue["coverage"]:
+                coverage[row["channel"]] = row
+
+    job = jobs._load(db, day=day)
+    for row in (job or {}).get("coverage", []):
+        coverage[row["channel"]] = row
+    priorities = ["unknown", "empty", "unchanged", "complete", "partial", "failed"]
+    for row in coverage.values():
+        record = entry(row.get("source_id") or row["channel"])
+        record["channels"].add(row["channel"])
+        status = row.get("status", "unknown")
+        if status in priorities and priorities.index(status) >= priorities.index(record["status"]):
+            record["status"] = status
+            record["message"] = row.get("message") or ""
+        if row.get("requested"):
+            record["checked_at"] = max(record["checked_at"] or "", row["requested"][1])
+
+    for item in publication.pool(db, day):
+        if (item.get("kind") == "brief" and item.get("verification") == "pending"
+                and offline_evidence.web_url(item["url"]) and len(leads) < 24):
+            leads.append(dict(title=item.get("original_title") or item.get("product") or "待核实线索",
+                              url=item["url"], source_id=item["source_id"], phase="原文待核"))
+    for record in entries.values():
+        for key in ("channels", "publishers"):
+            record[key] = sorted(record[key])
+    ordered = sorted(entries.values(), key=lambda s: (-s["count"], -s["total"], s["source_id"]))
+    return dict(day=day, sources=ordered, coverage=list(coverage.values()), leads=leads)

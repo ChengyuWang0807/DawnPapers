@@ -119,7 +119,10 @@ def _card(card, number, day, evidence_by_id, summary_paths):
                      if p.stem == key and not p.is_symlink() and p.is_file()), _STATIC / "sunrise.png")
         art = _image(path)
 
-    badges = [card.get("direction"), card.get("source_id"), _published(card.get("event_at"), day, brief)]
+    event = card.get("event_at")
+    label = (_published(event, day, brief) if card.get("date_precision") != "day" or not event
+             else event[:10].replace("-", ".") + " 公告")
+    badges = [card.get("direction"), card.get("source_id"), label]
     if brief:
         badges.extend(["短讯", card.get("publisher"), card.get("phase")])
     if card.get("follow_up_to"):
