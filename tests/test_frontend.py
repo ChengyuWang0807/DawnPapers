@@ -28,8 +28,13 @@ def page(folder, scenario, *, startup="", query="?settings=1"):
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     script = (STATIC / "setup.js").read_text(encoding="utf-8")
     reader = (STATIC / "reader.js").read_text(encoding="utf-8")
+    library = (STATIC / "library.js").read_text(encoding="utf-8")
+    reader = reader.replace('import { openLibrary, feedbackControls } from "./library.js";',
+                            "const { openLibrary, feedbackControls } = (() => {\n" +
+                            library.replace("export ", "") +
+                            "\nreturn { openLibrary, feedbackControls }; })();")
     script = script.replace('import { openReader } from "./reader.js";', reader)
-    for name in ("setup.css", "reader.css", "masthead.png", "sunrise.png"):
+    for name in ("setup.css", "reader.css", "library.css", "masthead.png", "sunrise.png"):
         shutil.copyfile(STATIC / name, folder / name)
     harness = f"""<script>
     const sample = {data}, sessionToken = "{secrets.token_hex(16)}";

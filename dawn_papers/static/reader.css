@@ -245,3 +245,21 @@ html:has(dialog[open]) { overflow: hidden; }
   #stories .regular:has(.art) { grid-template-columns: 1fr; }
   #stories .regular .art { grid-row: 1; max-height: 24vh; }
 }
+
+#paper #open-library, #paper #back-issue { width: auto; min-height: 36px; gap: .35em; }
+#paper #back-issue { justify-self: start; }
+#paper #open-library[aria-pressed=true] { color: var(--active); border-bottom: .16em solid; }
+#paper #back-library, #paper #reader-notice {
+  position: sticky; top: 0; z-index: 3; background: var(--paper);
+  color: var(--active); padding: .6em .25em; font-weight: bold;
+}
+#paper #reader-notice { border-bottom: 1px solid; z-index: 4; }
+#reader-notice button { text-decoration: underline; margin-left: 1em; }
+#stories article[tabindex="-1"] { scroll-margin-top: 4em; }
+#stories article:focus { outline: 2px solid var(--active); outline-offset: -2px; }
+@media (max-width: 480px) {
+  #edition { margin-left: 0; }
+  #open-library svg { display: none; }
+  #paper .tools { gap: .25em; }
+  #paper .mast { gap: .4em; }
+}

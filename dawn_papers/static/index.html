@@ -6,6 +6,7 @@
   <title>朝闻道日报</title>
   <link rel="stylesheet" href="/static/setup.css">
   <link rel="stylesheet" href="/static/reader.css">
+  <link rel="stylesheet" href="/static/library.css">
   <script type="module" src="/static/setup.js"></script>
 </head>
 <body>
@@ -95,6 +96,7 @@
   </div>
   <main id="paper" hidden>
     <div class="mast">
+      <button id="back-issue" hidden>← 返回日报</button>
       <div id="calendar">
         <div class="date-nav">
           <button id="older" aria-label="上一期" title="上一期"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
@@ -108,6 +110,10 @@
       </div>
       <h1><img src="/static/masthead.png" alt="朝闻道日报 · Dawn Papers"></h1>
       <div class="tools">
+        <button id="open-library" aria-pressed="false" aria-controls="library">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6Q7 2 2 5v15q5-3 10 0 5-3 10 0V5q-5-3-10 1v14"/></svg>
+          <span>资料库</span>
+        </button>
         <a href="/?settings=1" aria-label="个人设置" title="个人设置">
           <svg viewBox="0 0 24 24"><path d="M9 4l1-2h4l1 2 2 1 2-.2 2 3.5-1.5 1.8v3.8l1.5 1.8-2 3.5-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.5 1.5-1.8v-3.8L3 8.3 5 4.8 7 5z"/><circle cx="12" cy="12" r="3.4"/></svg>
         </a>
@@ -117,12 +123,17 @@
         </button>
       </div>
     </div>
+    <div id="reader-notice" role="status" tabindex="-1" hidden></div>
+    <section id="library" aria-label="资料库" hidden></section>
+    <div id="daily-view">
+    <button id="back-library" hidden>← 返回资料库</button>
     <nav id="filters" aria-label="筛选本期内容" hidden>
       <div id="paper-topics"></div>
       <label class="source"><select id="sources" aria-label="信息源"></select></label>
     </nav>
     <div id="paper-status" role="status"></div>
     <div id="stories"></div>
+    </div>
     <dialog id="detail" aria-label="深入总结"></dialog>
     <dialog id="proof" aria-label="原文依据"></dialog>
   </main>
