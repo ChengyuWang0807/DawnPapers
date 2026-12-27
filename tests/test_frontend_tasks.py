@@ -203,6 +203,8 @@ class TaskTests(unittest.TestCase):
         self.run_reader("""
           assert(!$("task-body").hidden && !$("task-retry").hidden && $("task-body").innerText.includes("任务中断"),
                  "重开页面可见手动重试");
+          assert($("task-info").innerText.includes("缺少的 5 条普通卡") &&
+                 $("task-info").innerText.includes("不改写往期"), "只补原任务的缺额");
           taskReplies.push(job);
           $("task-retry").click(); $("task-retry").click(); await settle();
           assert(taskCalls.length===2 && lastTask().path==="/tasks/job-1/retry" && lastTask().data.request_id,
@@ -225,6 +227,49 @@ class TaskTests(unittest.TestCase):
           assert(lastTask().data.topic.length===80 && taskCalls.length===count+2,"边界值只提交一次");
         """, """
           taskReplies.push({...state,job:{...job,status:"failed",stage:"任务中断",saved:2,reason:"重试补齐未完成的部分"}});
+        """)
+
+    def test_empty_failure_retry_has_details(self):
+        self.run_reader("""
+          assert(!$("generate").hidden && !$("task-body").hidden && !$("task-retry").hidden &&
+                 $("task-info").innerText.includes("模型未完成") && $("task-info").innerText.includes("缺少的 3 条"),
+                 "空库重开可见失败原因、缺额和重试");
+          $("task-close").click(); $("task-recent").click();
+          assert($("task-info").textContent.includes("样本源") && taskCalls.length===1,"仍可查失败来源");
+          taskReplies.push(failed,{...state,revision:0,job:failed});
+          responses.push(empty);
+          $("task-retry").click(); await settle();
+          const post=taskCalls[1];
+          assert(post.path==="/tasks/job-1/retry" && post.data.library_epoch==="e1" && post.data.request_id &&
+                 Object.keys(post.data).length===2 && !$("task").hidden && !$("task-retry").hidden,
+                 "仅续原任务，再次失败仍显示详情");
+        ""","""
+          const empty={...ready,issue_days:[]};
+          responses.splice(0,2,empty);
+          const failed={...job,action:"generate",status:"failed",target:3,stage:"未全部完成",reason:"模型未完成"};
+          taskReplies.push({...state,revision:0,job:failed});
+        """,width=375)
+
+    def test_retry_preserves_history_and_clears_switched_library(self):
+        self.run_reader("""
+          await click("older",past);
+          const old=find("#stories article");
+          const finished={...done,saved:job.target};
+          taskReplies.push(finished,{...state,job:finished,revision:2}); responses.push(ready);
+          $("task-retry").click(); await settle();
+          assert(old && old.isConnected && $("days").value===past.day && last().path==="/bootstrap" &&
+                 taskCalls[1].path==="/tasks/job-1/retry","重试不切走往期或重读往期正文");
+          await click("open-library",{page:1,page_size:10,total:0,sources:[],items:[],attachment_bytes:0,pdf_count:0});
+          taskReplies.push({code:"stale_library",message:"切库"});
+          Object.defineProperty(document,"hidden",{value:false,configurable:true});
+          document.dispatchEvent(new Event("visibilitychange")); await settle();
+          assert($("daily-view").hidden && $("library").hidden && !$("stories").childElementCount &&
+                 !$("library").childElementCount && $("reader-notice").innerText.includes("打开当前库"),
+                 "回到旧标签页后清空日报、资料库和任务");
+        ""","""
+          const past={...sample.issue,day:"2026-12-24"};
+          ready.issue_days.push(past.day);
+          taskReplies.push({...state,job:{...job,status:"failed",saved:2}});
         """)
 
     def test_retry_wait_time_and_resume(self):
@@ -342,7 +387,8 @@ class TaskTests(unittest.TestCase):
           responses.push({code:"stale_library",message:"切库"});
           $("directory").click(); await settle();
           release(done); await settle();
-          assert($("task").hidden && $("append").disabled && $("reader-notice").innerText.includes("已切换"),
+          assert($("task").hidden && $("append").disabled && $("reader-notice").innerText.includes("已切换") &&
+                 !$("stories").childElementCount && $("daily-view").hidden && !$("catalog").open,
                  "切库后延迟成功失效");
         """, "taskReplies.push(state);")
 
