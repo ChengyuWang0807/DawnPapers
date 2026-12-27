@@ -4,9 +4,10 @@ from base64 import b64encode
 from datetime import date, datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
-import re
 
-from .offline_evidence import public_text, relative_url, web_url
+from .offline_evidence import (
+    anchor, annotated, channels, claim_target, export_text, export_url, previous_link, relative_url,
+)
 
 
 _STATIC = Path(__file__).with_name("static")
@@ -45,64 +46,38 @@ def _citation(item):
     """返回证据段落和精确定位入口。附件降级时不猜页码。"""
     pdf = _local(item.get("pdf"), ".pdf")
     preview = _local(item.get("preview"), ".png")
-    url = web_url(item.get("url"))
+    url = export_url(item.get("url"))
     page = item.get("page")
     valid_page = type(page) is int and page > 0
-    target = None
-    if pdf and valid_page:
-        target = f"{pdf}#page={page}"
-    elif (not pdf and not preview and page is None and item.get("excerpt")
-          and item.get("source_id") != "arXiv" and not item.get("warning")):
-        target = url
+    target = claim_target(item, "reports/issue.html")
 
     location = [item.get("source_id"), item.get("version"), item.get("section")]
     if valid_page:
         location.append(f"第 {page} 页")
-    title = escape(public_text(" · ".join(filter(None, location))))
+    title = escape(export_text(" · ".join(filter(None, location))))
     links = [
         _link(target if valid_page else pdf, f"PDF 第 {page} 页" if valid_page else "PDF"),
         _link(preview, "证据图"), _link(url, "原文 ↗"),
     ]
-    excerpt = escape(public_text(item.get("excerpt") or ""))
+    excerpt = escape(export_text(item.get("excerpt") or ""))
     warning = item.get("warning")
     if not warning and not any(links):
         warning = "暂无可用链接。"
-    note = f'<p class="warning">{escape(public_text(warning))}</p>' if warning else ""
+    note = f'<p class="warning">{escape(export_text(warning))}</p>' if warning else ""
     return (f'<li><b>{title}</b><p>{excerpt}</p>{note}'
             f'<div class="links">{"".join(links)}</div></li>', target)
 
 
 def _annotated(card, field, targets):
-    text = public_text(card.get(field) or "")
-    matches = []
-    for claim in card.get("claims", []):
-        needle = claim.get("text")
-        url = targets.get(claim.get("evidence_id"))
-        if claim.get("field") != field or not url or not needle or not re.search(r"\d", needle):
-            continue
-        start = text.find(needle)
-        if start >= 0 and start == text.rfind(needle):
-            matches.append((start, start + len(needle), url))
-
-    # 有重叠或多重绑定时，保留原文，不任意选择一条依据。
-    parts = []
-    cursor = 0
-    for match in sorted(matches):
-        start, end, url = match
-        if any(other is not match and other[0] < end and other[1] > start for other in matches):
-            continue
-        parts.append(escape(text[cursor:start]))
-        parts.append(_link(url, text[start:end], "claim"))
-        cursor = end
-    return "".join(parts) + escape(text[cursor:])
+    return annotated(card, field, targets, escape, lambda url, text: _link(url, text, "claim"))
 
 
-def _card(card, number, day, evidence_by_id, summary_paths):
+def _card(card, number, day, evidence_by_id, summary_paths, previous):
     key = card["card_id"]
     targets, refs, primary = {}, [], {}
     for index, ref in enumerate(card["evidence_ids"]):
         item = evidence_by_id.get(ref)
-        if not item or item.get("event_id") not in card["event_ids"]:
+        if not item or item.get("evidence_id", ref) != ref or item.get("event_id") not in card["event_ids"]:
             refs.append('<li class="warning">缺少对应证据。</li>')
             continue
         if index == 0:
@@ -119,39 +94,50 @@ def _card(card, number, day, evidence_by_id, summary_paths):
                      if p.stem == key and not p.is_symlink() and p.is_file()), _STATIC / "sunrise.png")
         art = _image(path)
 
-    event = card.get("event_at")
+    event = card.get("event_at") or card.get("published_at")
     label = (_published(event, day, brief) if card.get("date_precision") != "day" or not event
-             else event[:10].replace("-", ".") + " 公告")
+             else event[:10].replace("-", ".") + (" 公告" if brief else " 发布"))
     badges = [card.get("direction"), card.get("source_id"), label]
     if brief:
-        badges.extend(["短讯", card.get("publisher"), card.get("phase")])
+        badges.append("短讯")
+    badges.extend([card.get("publisher"), card.get("phase")])
+    version = primary.get("version") or card.get("version")
+    if version:
+        badges.append(version)
     if card.get("follow_up_to"):
         badges.append("后续进展")
-    meta = " · ".join(escape(public_text(value)) for value in badges if value)
+    meta = " · ".join(escape(export_text(value)) for value in badges if value)
     original = card.get("original_title") or ""
-    name = card.get("display_name") or card.get("product") or original.split(": ")[0] or card["source_id"]
-    version = primary.get("version")
-    if card["source_id"] == "GitHub Releases" and version and version not in name:
+    name = card.get("display_name") or card.get("product") or original
+    if card["source_id"] == "GitHub Releases" and name and version and version not in name:
         name += " " + version
     title = _annotated(card, "title", targets)
     summary = _annotated(card, "summary", targets)
     detail = _annotated(card, "detail", targets)
     credits = [original] if original and original != name else []
-    if brief and card.get("product") and card["product"] not in name:
+    if card.get("product") and card["product"] not in name:
         credits.append(card["product"])
     for field in ("authors", "institutions", "tags"):
         if card.get(field):
             credits.append(" · ".join(card[field]))
-    byline = "".join(f'<p class="credit">{escape(public_text(line))}</p>' for line in credits)
-    work = f'<div class="work">{escape(public_text(name))}</div>' if name else ""
+    via = channels(card)
+    if via:
+        credits.append("发现渠道　" + via)
+    byline = "".join(f'<p class="credit">{escape(export_text(line))}</p>' for line in credits)
+    cls = "work long" if len(name) > 44 else "work"
+    work = f'<div class="{cls}">{escape(export_text(name))}</div>' if name and name != card["title"] else ""
     pdf = _link(_local(primary.get("pdf"), ".pdf"), "本地 PDF")
-    source = _link(web_url(primary.get("url")), "原文 ↗")
+    source = _link(export_url(primary.get("url")), "原文 ↗")
     note = _link(_local(summary_paths.get(key), ".md"), "Markdown 总结")
-    return f"""<article class="{kind}">
+    back = ""
+    if previous:
+        href = previous_link(card, previous, "reports/issue.html")
+        back = f'<a href="{escape(href)}">查看前文 · {previous[0]}</a>'
+    return f"""<article class="{kind}" id="{anchor(key)}">
 <div class="intro"><div>
 <div class="meta"><b>{number:02}</b>{meta}</div>
 {work}<h2>{title}</h2><p>{summary}</p>
-<div class="links">{pdf}{source}{note}</div>
+<div class="links">{pdf}{source}{note}{back}</div>
 </div>{art}</div>
 <details><summary>深入总结与依据</summary>
 <div class="body">{byline}<p>{detail}</p>
@@ -172,13 +158,13 @@ def _adjacent(day, label):
     return f'<a href="{_date(day).isoformat()}.html" title="{day}">{label}</a>'
 
 
-def render_html(issue, evidence_by_id, summary_paths, prev_day, next_day) -> str:
+def render_html(issue, evidence_by_id, summary_paths, prev_day, next_day, *, previous=None) -> str:
     """以原刊序渲染，所有外部资料都只能由读者主动打开。"""
     day = issue["day"]
     weekday = "一二三四五六日"[_date(day).weekday()]
     css = (_STATIC / "offline.css").read_text(encoding="utf-8")
     logo = _image(_STATIC / "masthead.png", "朝闻道日报 · Dawn Papers")
-    cards = "\n".join(_card(card, n, day, evidence_by_id, summary_paths)
+    cards = "\n".join(_card(card, n, day, evidence_by_id, summary_paths, (previous or {}).get(card["card_id"]))
                       for n, card in enumerate(issue["cards"], 1))
     return f"""<!doctype html>
 <html lang="zh-CN">

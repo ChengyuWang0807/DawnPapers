@@ -1,9 +1,11 @@
 """从已刊证据生成离线引用，不读反馈、不改原刊、不复制文件。"""
 
+from hashlib import sha256
+from ipaddress import ip_address
 from pathlib import Path
 import posixpath
 import re
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import reading
 
@@ -38,6 +40,96 @@ def web_url(value):
     except ValueError:
         pass
     return None
+
+
+_SENSITIVE = re.compile(
+    r"(?i)\b(?:[\w.-]+@[\w.-]+\.[a-z]+|(?:[\w-]*token|session\w*|api[_-]?key|"
+    r"password|secret|signature|authorization|library_epoch|email)\s*[=:]\s*(?:bearer\s+)?[^\s，。；]+)"
+)
+
+
+def export_url(value):
+    """导出只保留公开原文，禁止本机服务地址和含凭据的查询串。"""
+    if not web_url(value):
+        return None
+    parts = urlsplit(value)
+    host = parts.hostname.rstrip(".")
+    decoded = unquote(value)
+    if (_SENSITIVE.search(decoded) or re.search(r"(?i)[?&#](?:q|query|search_query|search)=", decoded)
+            or _LOCAL_PATH.search(decoded) or "%" in host
+            or host.endswith((".localhost", ".local", ".internal"))):
+        return None
+    try:
+        return value if ip_address(host).is_global else None
+    except ValueError:
+        return value if "." in host and not host.split(".")[-1].isdigit() else None
+
+
+def export_text(value):
+    def replace(match):
+        return export_url(match[0]) or "〔地址已省略〕"
+    value = re.sub(r"""(?i)https?://[^\s，。；、）)<>"']+""", replace, value)
+    return _SENSITIVE.sub("〔已省略〕", public_text(value))
+
+
+def channels(card):
+    via = card.get("discovered_via")
+    if not isinstance(via, list):
+        return ""
+    labels = []
+    for name in via:
+        if not isinstance(name, str):
+            continue
+        name = re.sub(r"^(?:定向 \d+|回查) · ", "", name.strip())
+        if (re.fullmatch(r"[\w.+-][\w .+·/-]{0,79}", name) and not name.startswith(("定向", "回查"))
+                and not re.search(r"(?i)token|query|secret|password|session|密钥|偏好|检索词", name)):
+            labels.append(name)
+    return "、".join(dict.fromkeys(labels))
+
+
+def anchor(card_id):
+    return "card-" + sha256(card_id.encode("utf-8")).hexdigest()[:24]
+
+
+def previous_link(card, previous, origin):
+    day, report = previous
+    if not reading._valid_day(day) or not reading._valid_id(card.get("follow_up_to")):
+        raise ValueError("前文定位无效。")
+    tag = anchor(card["follow_up_to"])
+    if report:
+        return relative_url(f"reports/{day}.html", origin, ".html") + "#" + tag
+    return relative_url(f"files/{tag}/summary.md", origin, ".md")
+
+
+def claim_target(item, origin):
+    pdf = relative_url(item.get("pdf"), origin, ".pdf")
+    page = item.get("page")
+    if pdf and type(page) is int and page > 0:
+        return f"{pdf}#page={page}"
+    if (not item.get("pdf") and not item.get("preview") and page is None and item.get("excerpt")
+            and item.get("source_id") != "arXiv" and not item.get("warning")):
+        return export_url(item.get("url"))
+
+
+def annotated(card, field, targets, plain, link):
+    """两种格式只链接唯一且不重叠的已刊数字片段，不猜测缺失的证据。"""
+    text = export_text(card.get(field) or "")
+    matches = []
+    for claim in card.get("claims", []):
+        needle = claim.get("text")
+        if claim.get("field") != field or not needle or not re.search(r"\d", needle):
+            continue
+        start = text.find(needle)
+        if start >= 0 and start == text.rfind(needle):
+            matches.append((start, start + len(needle), targets.get(claim.get("evidence_id"))))
+    parts, cursor = [], 0
+    for match in sorted(matches, key=lambda m: m[0]):
+        start, end, url = match
+        if not url or any(m is not match and m[0] < end and m[1] > start for m in matches):
+            continue
+        parts.extend([plain(text[cursor:start]), link(url, text[start:end])])
+        cursor = end
+    return "".join(parts) + plain(text[cursor:])
 
 
 def _attachment(db, directory, key, mime, signature):
@@ -77,6 +169,9 @@ def resolve(db, directory, issue) -> dict[str, dict]:
     # 先看各卡主证据，避免次要证据的版本覆盖同一 PDF 的已刊版本。
     primary = [card["evidence_ids"][0] for card in issue.get("cards", [])
                if card.get("evidence_ids")]
+    paper_versions = {card["event_ids"][0]: str(card["version"]).lower().removeprefix("v")
+                      for card in issue.get("cards", [])
+                      if card.get("source_id") == "arXiv" and card.get("version")}
     versions = {}
     resolved = {}
     for key in dict.fromkeys(primary + list(refs)):
@@ -86,11 +181,14 @@ def resolve(db, directory, issue) -> dict[str, dict]:
         item = {field: ref[field] for field in (
             "evidence_id", "event_id", "source_id", "excerpt", "version", "section"
         ) if field in ref}
-        url = web_url(ref.get("url"))
+        original = web_url(ref.get("url"))
+        url = export_url(original)
         warnings = [] if url else ["原文地址无效"]
         preview = page = None
         pdf = _attachment(db, directory, ref.get("asset_id"), "application/pdf", b"%PDF-")
-        if _version_conflicts(ref, url, pdf, versions):
+        expected = paper_versions.get(ref["event_id"]) if ref.get("source_id") == "arXiv" else None
+        mismatch = expected and str(ref.get("version")).lower().removeprefix("v") != expected
+        if mismatch or _version_conflicts(ref, original, pdf, versions):
             url = pdf = None
             warnings.append("原文版本冲突，已停用相关链接")
         elif ref.get("source_id") == "arXiv" or "asset_id" in ref or "preview_id" in ref:

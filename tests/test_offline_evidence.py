@@ -131,6 +131,16 @@ class OfflineEvidenceTests(unittest.TestCase):
                 for field in ("pdf", "preview", "page", "url"):
                     self.assertIsNone(result["ev2"][field])
 
+    def test_paper_card_and_citations_must_agree_on_version(self):
+        self.issue["cards"][0]["version"] = "v2"
+        result = self.resolve()
+        for key in ("ev", "ev2"):
+            self.assertIn("版本", result[key]["warning"])
+            self.assertTrue(all(result[key][k] is None for k in ("pdf", "preview", "page", "url")))
+        self.assertEqual(result["web"]["warning"], "")
+        self.issue["cards"][0]["version"] = "1"
+        self.assertEqual(self.resolve()["ev"]["page"], 12)
+
     def test_shared_pdf_with_two_registered_ids(self):
         with store.open_library(self.folder, writable=True) as (db, _):
             db.execute("INSERT INTO assets VALUES (?, ?)", ("alias", PDF))
