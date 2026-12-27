@@ -167,12 +167,95 @@ class TaskTests(unittest.TestCase):
           assert($("sources").value==="arXiv" && taskCalls.length===1,"返回仍在原筛选且未启动采集");
         """, 'taskReplies.push({...state,today:"2026-12-27",revision:0});', width=520)
 
+    def test_once_count_topic_and_reset(self):
+        self.run_reader("""
+          assert(!ready.settings.directions.length && !$("append").disabled && !$("append-options").open,
+                 "方向全关仍能临时指定主题");
+          $("append-options").open = true;
+          for (const value of ["0","16","1.00000000000000001","1e1","-1"]) {
+            input("once-count",value);
+            $("append").click();
+            assert(taskCalls.length===1 && !$("once-count").checkValidity(),"拒绝非法本次数量");
+          }
+          input("once-count","15"); input("once-topic","  端侧推理  ");
+          assert($("append").innerText.includes("15"),"本次目标");
+          taskReplies.push(done,{...state,revision:2,job:done});
+          responses.push(ready,updated);
+          $("append").click(); await settle();
+          const first = taskCalls[1].data;
+          assert(first.action==="append" && first.count===15 && first.topic==="端侧推理" &&
+             !$("append-options").open && !$("once-count").value && !$("once-topic").value,"单次参数清空");
+          assert($("append").innerText.includes("7") && !calls.some(c=>c.method!=="GET"),"未修改偏好");
+          $("append-options").open = true;
+          input("once-topic","    "); input("once-count","1"); taskReplies.push(job);
+          $("append").click(); await settle();
+          assert(lastTask().data.count===1 && !("topic" in lastTask().data),"只改数量");
+          assert(document.documentElement.scrollWidth<=innerWidth,"窄屏表单无溢出");
+        """, "taskReplies.push(state);", width=520)
+
+    def test_schedule_advanced_separate_save_explicit_registration(self):
+        self.exercise("""
+          const plan={official:true,enabled:false,synced:false,status:"尚未注册",next_run:null,advanced:null};
+          responses.push(plan);
+          $("schedule-panel").open=true; await settle(); await idle();
+          assert(!$("install-plan").disabled && $("remove-plan").disabled && $("plan-fields").hidden,"按返回值显示");
+          $("plan-advanced").open=true; $("custom-plan").click();
+          assert(!$("plan-fields").hidden && $("save-plan").matches(":enabled") && $("install-plan").disabled,
+                 "高级修改不能偷用旧值注册");
+          for (const [key,value] of [["evening","17:59"],["morning","12:00"],["retries","-1"],["retry_minutes","0"]]) {
+            const old=$(key).value;
+            input(key,value); $("save-plan").click();
+            assert(calls.length===2 && !$("plan-editor").checkValidity() && $("setup").checkValidity(),
+                   "高级错误不影响主设置");
+            input(key,old);
+          }
+          const advanced={evening:"18:00",morning:"11:59",retry_minutes:30,retries:3};
+          for (const [k,v] of Object.entries(advanced)) input(k,v);
+          await click("save-plan",{...plan,advanced});
+          assert(last().path==="/schedule" && last().token===sessionToken && last().method==="POST" &&
+            JSON.stringify(last().data)===JSON.stringify({library_epoch:"e1",action:"save",advanced}),
+            "仅保存库级时间");
+          assert($("plan-message").innerText.includes("未改动 Windows") && !$("install-plan").disabled,"未自动注册");
+          const enabled={...plan,enabled:true,synced:true,status:"计划已启用",next_run:"2026-12-27T02:00:00Z",advanced};
+          responses.push(enabled);
+          $("install-plan").click(); $("install-plan").click(); await idle();
+          assert(calls.length===4 && last().data.action==="install" && !("advanced" in last().data) &&
+            !$("remove-plan").disabled && $("schedule-note").textContent.includes("10:00"),"显式启用、北京时间");
+          $("custom-plan").click();
+          await click("save-plan",{...enabled,advanced:null,synced:false});
+          assert(last().data.advanced===null && $("schedule-note").textContent.includes("未同步"),"恢复默认需单独同步");
+          await click("remove-plan",plan);
+          assert(last().data.action==="remove" && !("advanced" in last().data) && $("remove-plan").disabled,
+                 "取消系统计划");
+          $("auto_run").click();
+          assert($("install-plan").disabled && calls.length===6,"开关不触发实际操作");
+          assert(document.documentElement.scrollWidth<=innerWidth,"窄屏计划表单");
+        """,startup=START + "responses.splice(1);",width=520)
+
     def test_schedule_is_explicit_and_not_claimed(self):
         self.exercise("""
-          assert(!taskCalls.length && !$("schedule-check").hidden,"不按开关推断状态");
-          taskReplies.push({schedule_status:"本机未注册",next_run:null});
-          await click("schedule-check");
-          assert(lastTask().path==="/tasks?epoch=e1" && $("schedule-note").textContent==="本机未注册","实际计划");
+          assert(!taskCalls.length && calls.length===1 && !$("schedule-panel").open,"不按开关推断状态");
+          responses.push({status:"本机未注册",next_run:null,official:false,enabled:false,synced:false,advanced:null});
+          $("schedule-panel").open=true; await settle(); await idle();
+          assert(last().path==="/schedule?epoch=e1" && $("schedule-note").textContent==="本机未注册","实际计划");
+          $("install-plan").click(); $("remove-plan").click();
+          assert(calls.length===2 && $("schedule-hint").innerText.includes("测试环境") && $("install-plan").disabled &&
+                 $("remove-plan").disabled,"测试环境锁定系统操作");
+        """,startup=START + "responses.splice(1);")
+
+    def test_schedule_lost_reply_and_preview(self):
+        self.exercise("""
+          const plan={official:true,enabled:false,synced:false,status:"尚未注册",next_run:null,advanced:null};
+          responses.push(plan);
+          $("schedule-panel").open=true; await settle(); await idle();
+          await click("install-plan","timeout");
+          assert($("schedule-controls").hidden && $("schedule-note").innerText.includes("未确认"),"结果丢失不宣称成功");
+          await click("schedule-check",{...plan,enabled:true,synced:true,status:"已启用"});
+          assert(last().method==="GET" && !$("remove-plan").disabled && calls.length===4,"只回读不重放");
+          await click("pick",sample.existing);
+          assert($("schedule-panel").hidden && $("schedule-controls").hidden,"目标库预览不显示原库计划");
+          $("cancel").click();
+          assert(!$("schedule-panel").hidden && !$("schedule-panel").open && calls.length===5,"取消预览不触发任务");
         """,startup=START + "responses.splice(1);")
 
     def test_prepared_day_on_first_read_and_dedup(self):

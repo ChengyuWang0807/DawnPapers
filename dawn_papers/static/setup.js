@@ -1,5 +1,6 @@
 import { openReader } from "./reader.js";
-import { scheduleLabel } from "./tasks.js";
+import { timeLabel } from "./tasks.js";
+import { scheduleEditor } from "./schedule.js";
 
 const byId = id => document.getElementById(id);
 const names = {
@@ -20,6 +21,7 @@ const boxes = topics.map(topic => {
 
 let state, token, pick, draft, pending;
 let busy = false;
+const plan = scheduleEditor(request, run, timeLabel);
 
 function notice(text = "", kind = "") {
   const area = byId("notice");
@@ -95,6 +97,7 @@ function changes() {
 function update() {
   if (byId("setup").hidden) return;
   const changed = changes();
+  plan.update(!!draft || Object.keys(changed).length > 0);
   for (const key of ["initial_limit", "append_count"]) {
     byId(key).setCustomValidity(Number.isNaN(changed[key]) ? "请输入 1 至 15 的整数。" : "");
   }
@@ -110,9 +113,7 @@ function update() {
 }
 
 function showLocation() {
-  byId("schedule-check").hidden = !ready() || !!pick;
-  byId("schedule-note").textContent = pick || !ready() ? "保存偏好后，可查看本机实际运行计划。" :
-    "此处为自动运行偏好，实际计划以本机注册状态为准。";
+  plan.reset(ready() && !pick ? state.library_epoch : null);
   byId("path").textContent = pick?.display_path ?? state.display_path ?? "";
   byId("pick").textContent = pick ? "重新选择" : ready() ? "更换资料库" : "选择文件夹";
   byId("open-folder").hidden = !ready();
@@ -380,14 +381,6 @@ byId("cancel").onclick = () => {
 };
 byId("pick").onclick = () => run("请在系统窗口中选择文件夹…", choose);
 byId("open-folder").onclick = () => run("正在打开文件夹…", openFolder);
-byId("schedule-check").onclick = () => run("正在读取本机计划…", async () => {
-  try {
-    const result = await request("/tasks?epoch=" + encodeURIComponent(state.library_epoch));
-    byId("schedule-note").textContent = scheduleLabel(result);
-  } catch (error) {
-    byId("schedule-note").textContent = error.status ? error.message : "未能读取本机计划，请重试。";
-  }
-});
 byId("setup").onsubmit = event => {
   event.preventDefault();
   update();

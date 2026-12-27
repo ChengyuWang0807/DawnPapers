@@ -8,11 +8,6 @@ export function timeLabel(value) {
   return value && Number.isFinite(date.getTime()) ? clock.format(date) : value;
 }
 
-export function scheduleLabel(state) {
-  const status = state.schedule_status || "尚未确认本机计划状态";
-  return status + (state.next_run ? " · 下次运行 " + timeLabel(state.next_run) + "（北京时间）" : "");
-}
-
 export function coverageLabel(item) {
   const labels = {complete:"已检查", empty:"未发现内容", unchanged:"无变化", partial:"有缺口", failed:"检查失败"};
   return [item.channel || item.source_id, labels[item.status] || "未检查",
@@ -25,10 +20,23 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   const scope = "?epoch=" + encodeURIComponent(epoch);
   const panel = $("task"), toggle = $("task-toggle"), meter = $("task-meter");
   const update = $("check-update"), create = $("generate"), append = $("append");
+  const form = $("append-form"), options = $("append-options");
+  const count = $("once-count"), topic = $("once-topic");
   const jobPath = job => "/tasks/" + encodeURIComponent(job.job_id);
   const active = (value = job) => ["running","retry_wait"].includes(value?.status);
   let state, job, timer, busy = false, expired = false, pending, sequence = 0;
   let blocked = false, hiddenByUser = false, compact = false, needsClear = false;
+
+  function caption() {
+    count.placeholder = settings.append_count;
+    const amount = options.open && count.value && count.validity.valid ? count.value : settings.append_count;
+    append.textContent = (options.open && topic.value.trim() ? "按主题再加 " : "再加 ") + amount + " 条";
+  }
+  form.oninput = caption;
+  options.ontoggle = () => {
+    if (!options.open) form.reset();
+    caption();
+  };
 
   function redraw() {
     const daily = displayed();
@@ -38,9 +46,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     update.title = state ? state.today + (state.prepared ? " · 已预备 " + state.prepared + " 条" : "") : "";
     create.hidden = !state || daily !== null;
     create.textContent = state?.revision ? "读取今日日报" : "生成今日日报";
-    append.hidden = !current;
-    append.textContent = "再加 " + settings.append_count + " 条";
+    append.hidden = form.hidden = !current;
+    caption();
     for (const el of [update, append, create]) el.disabled = busy || active() || expired || blocked;
+    count.disabled = topic.disabled = append.disabled;
     $("task-refresh").hidden = expired || !blocked;
     $("task-refresh").disabled = busy;
     panel.hidden = expired || hiddenByUser || !(job || busy || blocked);
@@ -71,7 +80,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (job?.action === "append" && gap > 0 && !active()) {
       detail.push("本次还有 " + gap + " 条未追加。");
     }
-    if (job?.status === "retry_wait" && state?.next_run) detail.push(scheduleLabel(state));
+    if (job?.status === "retry_wait" && state?.next_run) detail.push("下次运行 " + timeLabel(state.next_run) + "（北京时间）");
     if (needsClear) detail.push("当前筛选隐藏了新增内容。");
     $("task-info").textContent = [...new Set(detail.filter(Boolean))].join("\n");
     if (job?.coverage?.length) {
@@ -180,6 +189,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       data.action = action;
       data.day = state.today;
       data.revision = daily?.day === state.today ? daily.revision : state.revision;
+      if (action === "append" && options.open) {
+        if (count.value) data.count = Number(count.value);
+        if (topic.value.trim()) data.topic = topic.value.trim();
+      }
     }
     const signature = JSON.stringify([path, data]);
     if (pending?.signature !== signature) pending = {signature, body:{...data, request_id:crypto.randomUUID()}};
@@ -193,6 +206,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     try {
       const result = await request(path, "POST", pending.body);
       if (expired) return;
+      if (action === "append" && result?.job_id) {
+        options.open = false;
+        form.reset();
+      }
       await receive(result);
       pending = null;
     } catch (error) {
@@ -228,7 +245,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   };
   update.onclick = () => submit("generate");
   create.onclick = () => state.revision ? read(false, true) : submit("generate");
-  append.onclick = () => submit("append");
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!append.disabled && !append.hidden) submit("append");
+  };
   read();
   return {redraw, disable};
 }

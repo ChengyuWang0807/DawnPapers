@@ -288,6 +288,14 @@ html:has(dialog[open]) { overflow: hidden; }
 #paper #check-update { border-bottom: 1px solid; border-radius: 0; }
 #paper-end { justify-content: center; padding: 1.6em 0 4em; }
 #paper-end .primary { font-weight: bold; padding: .55em 2em; }
+#append-form { text-align: center; }
+#append-options { margin-bottom: .8em; }
+#append-options summary { margin: auto; font-size: max(15px, .9em); }
+#append-options[open] summary { color: var(--active); }
+#append-options .append-fields { display: flex; gap: .8em 1.2em; justify-content: center; flex-wrap: wrap; margin-top: .8em; }
+#paper #append-options input { margin-left: .55em; padding: .4em .65em; max-width: 57vw; font: 16px system-ui; }
+#append-options #once-count { width: 4.6em; }
+#paper #append-options p { font: 14px/1.6 system-ui; color: var(--muted); }
 #paper #task-refresh { color: var(--active); text-decoration: underline; }
 #paper .source-links button, #paper .source-links a { font-weight: bold; color: var(--active); }
 .source-links strong { flex: 1 1 10em; }
