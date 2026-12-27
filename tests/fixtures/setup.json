@@ -18,7 +18,16 @@
   "empty": {
     "result": "empty",
     "display_path": "D:/示例资料库",
-    "pick_id": "pick-7"
+    "pick_id": "pick-7",
+    "settings": {
+      "directions": ["模型架构", "模型训练", "模型推理", "AI Infra", "Agent", "上下文工程", "多模态", "具身智能", "AI 产品"],
+      "research_preference": "",
+      "initial_limit": 10,
+      "append_count": 5,
+      "auto_run": true,
+      "reading_time": "08:30",
+      "notify": true
+    }
   },
   "cancel": null,
   "blocked": {
