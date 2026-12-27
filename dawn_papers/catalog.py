@@ -20,8 +20,12 @@ def _bytes(root):
                 continue
             if stat.S_ISDIR(info.st_mode):
                 total += _bytes(root / item.name)
-            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                total += info.st_size
+            elif stat.S_ISREG(info.st_mode):
+                # Windows 的目录项快照常把链接数填 0，不能把真实文件误判成外部硬链接。
+                if not info.st_nlink:
+                    info = os.lstat(item.path)
+                if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                    total += info.st_size
     return total
 
 
