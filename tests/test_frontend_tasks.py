@@ -516,6 +516,8 @@ class TaskTests(unittest.TestCase):
           responses.push(plan);
           $("schedule-panel").open=true; await settle(); await idle();
           assert(!$("install-plan").disabled && $("remove-plan").disabled && $("plan-fields").hidden,"按返回值显示");
+          assert($("schedule-scope").innerText.includes("当前选中的库") &&
+                 !$("schedule-scope").innerText.includes("取消后"),"启用前说明当前库范围");
           $("plan-advanced").open=true; $("custom-plan").click();
           assert(!$("plan-fields").hidden && $("save-plan").matches(":enabled") && $("install-plan").disabled,
                  "高级修改不能偷用旧值注册");
@@ -534,11 +536,19 @@ class TaskTests(unittest.TestCase):
             JSON.stringify(last().data)===JSON.stringify({library_epoch:"e1",action:"save",advanced}),
             "仅保存库级时间");
           assert($("plan-message").innerText.includes("未改动 Windows") && !$("install-plan").disabled,"未自动注册");
+          for (const key of Object.keys(advanced)) {
+            const enter = new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true});
+            $(key).dispatchEvent(enter);
+            assert($(key).form===$("plan-editor") && enter.defaultPrevented,"高级输入回车不触发计划操作");
+          }
+          assert(calls.length===3 && $("install-plan").type==="button" && $("remove-plan").type==="button",
+                 "启用和取消只能显式操作");
           const enabled={...plan,enabled:true,synced:true,status:"计划已启用",next_run:"2026-12-27T02:00:00Z",advanced};
           responses.push(enabled);
           $("install-plan").click(); $("install-plan").click(); await idle();
           assert(calls.length===4 && last().data.action==="install" && !("advanced" in last().data) &&
             !$("remove-plan").disabled && $("schedule-note").textContent.includes("10:00"),"显式启用、北京时间");
+          assert($("schedule-scope").innerText.includes("之后选用的库"),"取消前说明本机其他库也受影响");
           $("custom-plan").click();
           await click("save-plan",{...enabled,advanced:null,synced:false});
           assert(last().data.advanced===null && $("schedule-note").textContent.includes("未同步"),"恢复默认需单独同步");
@@ -553,7 +563,7 @@ class TaskTests(unittest.TestCase):
     def test_schedule_is_explicit_and_not_claimed(self):
         self.exercise("""
           assert(!taskCalls.length && calls.length===1 && !$("schedule-panel").open,"不按开关推断状态");
-          responses.push({status:"本机未注册",next_run:null,official:false,enabled:false,synced:false,advanced:null});
+          responses.push({status:"本机未注册",next_run:day+"T08:00:00+08:00",official:false,enabled:false,synced:false,advanced:null});
           $("schedule-panel").open=true; await settle(); await idle();
           assert(last().path==="/schedule?epoch=e1" && $("schedule-note").textContent==="本机未注册","实际计划");
           $("install-plan").click(); $("remove-plan").click();

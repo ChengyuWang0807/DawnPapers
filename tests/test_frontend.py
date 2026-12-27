@@ -147,6 +147,8 @@ class FrontendTests(unittest.TestCase):
           assert(last().path === "/bootstrap" && last().method === "GET", "首次读取");
           assert(selected() === 9 && noSave(), "初始状态");
           assert(!$("advanced").open && $("personal").hidden, "首次设置范围");
+          assert($("schedule-panel").hidden && $("schedule-intent").innerText.includes("另行启用") &&
+                 $("setup").innerText.includes("不会主动唤醒电脑"), "首次保存只记住偏好");
           assert($("reading_time").value === defaultTime, "读取服务默认值");
           assert($("initial_limit").value === "10" && $("append_count").value === "5", "新库默认首批 10、每次追加 5");
           assert(document.querySelectorAll("[type=time]").length === 1, "唯一时间");
@@ -173,6 +175,8 @@ class FrontendTests(unittest.TestCase):
           assert(create.settings.research_preference === "新库偏好", "新库保存偏好");
           assert(create.settings.initial_limit === 10 && create.settings.append_count === 5, "收起高级设置也能使用默认值");
           assert(!$("personal").hidden && $("notice").textContent.includes("已保存"), "进入个人设置");
+          assert(!$("schedule-panel").hidden && $("schedule-intent").innerText.includes("仍可手动生成"),
+                 "个人设置区分库级开关和系统计划");
           input("research_preference", "关注推理效率");
           const next = structuredClone(sample.ready);
           next.settings.research_preference = "关注推理效率";
