@@ -174,9 +174,10 @@
           <summary>指定本次数量或主题</summary>
           <div class="append-fields">
             <label>本次条数<input id="once-count" inputmode="numeric" pattern="([1-9]|1[0-5])" title="请输入 1 到 15 的整数"></label>
-            <label>临时主题<input id="once-topic" type="text" placeholder="例如，长上下文推理"></label>
+            <label>临时主题<input id="once-topic" type="text" maxlength="80" aria-describedby="topic-hint" placeholder="例如，长上下文推理"></label>
           </div>
-          <p>可选 1～15 条。指定主题可跨已关闭的方向，不改变偏好。收起即恢复默认。</p>
+          <p id="topic-hint">仅填可公开搜索的技术关键词，最多 80 字。请勿填写账号、网址或私密信息。<br>
+            选填 1～15 条。指定主题仅本次可跨关闭方向，不改变偏好。收起即恢复默认。</p>
         </details>
         <button id="append" class="primary" hidden></button>
       </form>
@@ -204,6 +205,7 @@
     <dialog id="catalog" aria-label="信息源目录"></dialog>
     <dialog id="space" aria-label="空间统计"></dialog>
     <dialog id="detail" aria-label="深入总结"></dialog>
+    <dialog id="previous" aria-label="原卡"></dialog>
     <dialog id="proof" aria-label="原文依据"></dialog>
   </main>
 </body>

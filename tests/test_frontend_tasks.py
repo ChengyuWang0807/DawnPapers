@@ -142,6 +142,73 @@ class TaskTests(unittest.TestCase):
           assert(document.documentElement.scrollWidth<=innerWidth,"小屏无横向溢出");
         """, "taskReplies.push(state);", width=520)
 
+    def test_brief_first_and_original_card_without_numeric_claims(self):
+        self.run_reader("""
+          const rows = [...$("stories").children];
+          assert(rows[0].classList.contains("brief") && !rows[0].querySelector("img") &&
+            rows[0].innerText.includes("12.26 公告") && !rows[0].innerText.includes("北京时间"),"短讯保持刊序和日期精度");
+          assert(rows[1].querySelector(".landscape") && !rows[2].classList.contains("lead"),"首张正常普通卡主图");
+          assert(rows[2].querySelector(".follow-up") && !rows[2].querySelector(".see-original"),"无法定位只标记进展");
+          rows[1].querySelector(".expand").click();
+          const list=find("#detail .proof-list");
+          assert(!list.open && !find("#detail .claim") && list.querySelectorAll(".proof-row").length===2,
+                 "没有数字也能核对两份依据");
+          list.open=true;
+          assert(list.querySelector('[href$="#page=12"]') && list.innerText.includes("参考机器"),"原页和原文片段");
+          list.querySelector("button").click();
+          assert($("proof").open && $("proof").querySelector('[href$="#page=1"]'),"复用证据图");
+          $("proof").close();
+          const y=scrollY, scroll=$("detail").scrollTop;
+          responses.push(previous);
+          find("#detail .see-original").click(); await settle();
+          assert($("previous").open && $("previous").innerText.includes("旧卡标题") &&
+            last().path==="/issues/"+previous.day+"?epoch=e1","定位到原卡");
+          $("previous").close();
+          assert($("detail").open && $("days").value===day && scrollY===y &&
+            $("detail").scrollTop===scroll && list.open,"关闭回到进展，不翻期或改筛选");
+          $("detail").close();
+          $("sources").value="GitHub Releases"; $("sources").dispatchEvent(new Event("change"));
+          assert(!find("#stories .lead"),"仅剩不感兴趣的卡片时不提升为首张");
+        """, """
+          const [paper,release,brief]=sample.issue.cards;
+          const previous={...sample.issue,day:"2026-12-22",cards:[{...paper,card_id:"old",title:"旧卡标题"}]};
+          ready.issue_days.push(previous.day);
+          sample.issue.cards=[{...brief,date_precision:"day"},
+            {...paper,claims:[],follow_up_to:"old",follow_up_day:previous.day},
+            {...release,follow_up_to:"unavailable"}];
+          sample.issue.feedback={"k-r":{favorite:false,interest:"dismissed"}};
+          pdfFiles.add("/assets/pdf-espa?epoch=e1");
+          taskReplies.push(state);
+        """,width=520)
+
+    def test_topic_guard_and_interrupted_retry(self):
+        self.run_reader("""
+          assert(!$("task-body").hidden && !$("task-retry").hidden && $("task-body").innerText.includes("任务中断"),
+                 "重开页面可见手动重试");
+          taskReplies.push(job);
+          $("task-retry").click(); $("task-retry").click(); await settle();
+          assert(taskCalls.length===2 && lastTask().path==="/tasks/job-1/retry" && lastTask().data.request_id,
+                 "只重试原任务一次");
+          const stopped={...job,status:"cancelled",stage:"已停止"};
+          taskReplies.push(stopped,{...state,job:stopped}); responses.push(ready,sample.issue);
+          $("task-stop").click(); await settle();
+          const count=taskCalls.length;
+          $("append-options").open=true;
+          for (const value of ["长".repeat(81),"https://example.org","我的账号"]) {
+            input("once-topic",value); $("append").click();
+            assert(!$("once-topic").checkValidity() && taskCalls.length===count,"不提交明显不合规主题");
+          }
+          taskReplies.push({code:"invalid_input",message:"请输入公开技术关键词"});
+          input("once-topic","测试主题"); $("append").click(); await settle();
+          assert(!$("append").disabled && $("once-topic").validationMessage.includes("公开技术关键词"),
+                 "拒绝后可直接修正");
+          taskReplies.push(job);
+          input("once-topic","推理".repeat(40)); $("append").click(); await settle();
+          assert(lastTask().data.topic.length===80 && taskCalls.length===count+2,"边界值只提交一次");
+        """, """
+          taskReplies.push({...state,job:{...job,status:"failed",stage:"任务中断",saved:2,reason:"重试补齐未完成的部分"}});
+        """)
+
     def test_restore_collapse_cancel_retry(self):
         self.run_reader("""
           assert(!$("task").hidden && $("append").disabled && !$("task-meter").hidden &&

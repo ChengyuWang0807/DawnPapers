@@ -27,14 +27,21 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   let state, job, timer, busy = false, expired = false, pending, sequence = 0;
   let blocked = false, hiddenByUser = false, compact = false, needsClear = false;
 
+  function checkTopic() {
+    const text = topic.value.trim();
+    const privateText = /https?:|www\.|@|账户|账号|帐号|私密|密码|密钥|手机号|邮箱/i.test(text);
+    topic.setCustomValidity(text.length > 80 ? "临时主题最多 80 字。" :
+      privateText ? "仅填可公开搜索的技术关键词，请移除账号、网址和私密信息。" : "");
+  }
+
   function caption() {
     count.placeholder = settings.append_count;
     const amount = options.open && count.value && count.validity.valid ? count.value : settings.append_count;
     append.textContent = (options.open && topic.value.trim() ? "按主题再加 " : "再加 ") + amount + " 条";
   }
-  form.oninput = caption;
+  form.oninput = () => { checkTopic(); caption(); };
   options.ontoggle = () => {
-    if (!options.open) form.reset();
+    if (!options.open) { form.reset(); checkTopic(); }
     caption();
   };
 
@@ -58,7 +65,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (panel.hidden) return;
     const kind = job?.action === "append" ? "追加" : "出刊";
     const status = {running:"进行中", done:"已完成", failed:"失败", cancelled:"已停止", retry_wait:"等待重试"};
-    toggle.textContent = (job ? kind + " · " + status[job.status] : "出刊任务") + (compact ? "　展开" : "　收起");
+    const retry = ["retry_wait","failed","cancelled"].includes(job?.status) &&
+      (job.day === state?.today || job.draft);
+    toggle.textContent = (job ? kind + " · " + status[job.status] : "出刊任务") +
+      (compact ? retry ? "　展开重试" : "　展开" : "　收起");
     $("task-stage").textContent = busy ? "正在确认操作…" : [job?.day, job?.stage].filter(Boolean).join(" · ");
     const counts = [];
     if (Number.isInteger(job?.found)) counts.push("线索 " + job.found + " 条");
@@ -69,8 +79,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (Number.isInteger(job?.saved)) counts.push("已" + (job.action === "append" ? "追加 " : "保存 ") + job.saved + " 条");
     if (job?.briefs) counts.push("短讯 " + job.briefs + " 条");
     if (Number.isInteger(job?.pdf_count)) counts.push("PDF " + job.pdf_count + " 份");
-    const elapsed = (active() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.started_at);
-    if (elapsed >= 0) counts.push("用时 " + Math.floor(elapsed / 1000) + " 秒");
+    const seconds = Math.floor(((active() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.started_at)) / 1000);
+    if (seconds >= 0) counts.push("用时 " + (seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : "") + seconds % 60 + " 秒");
     $("task-count").textContent = counts.join(" · ");
     const gap = job?.target - job?.saved;
     const detail = [job?.message, job?.reason, ...(job?.warnings ?? [])];
@@ -93,7 +103,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       $("task-info").append(list);
     }
     $("task-stop").hidden = !active();
-    $("task-retry").hidden = !["retry_wait","failed"].includes(job?.status);
+    $("task-retry").hidden = !retry;
+    $("task-retry").textContent = job?.status === "retry_wait" ? "立即重试" : "手动重试";
     $("task-read").hidden = !blocked;
     $("task-view").hidden = active() || !job?.first_new_card_id;
     $("task-view").textContent = needsClear ? "清除筛选并查看" : "查看新增内容 →";
@@ -131,7 +142,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   function accept(result) {
     if (result?.job_id !== job?.job_id) {
       expanded = needsClear = hiddenByUser = false;
-      compact = !busy && !active(result);
+      compact = !busy && !active(result) && result?.status !== "failed";
     }
     job = result;
     blocked = false;
@@ -219,6 +230,11 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
         busy = false;
         await read(false, true);
         if (!expired && !blocked) stale(error);
+      } else if (error.status === 422 && action === "append" && data.topic) {
+        options.open = true;
+        topic.disabled = false;
+        topic.setCustomValidity(error.message);
+        topic.reportValidity();
       } else fail(error);
     } finally {
       busy = false;
@@ -247,7 +263,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   create.onclick = () => state.revision ? read(false, true) : submit("generate");
   form.onsubmit = event => {
     event.preventDefault();
-    if (!append.disabled && !append.hidden) submit("append");
+    checkTopic();
+    if (!append.disabled && !append.hidden && form.reportValidity()) submit("append");
   };
   read();
   return {redraw, disable};
