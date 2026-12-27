@@ -1,6 +1,6 @@
 """资料库设置与切换。路径只来自本机选择器，页面只持有短期选择凭据。"""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import json
 import os
@@ -10,6 +10,7 @@ import sqlite3
 from threading import Lock
 
 from . import store
+from .automation import automatic_directions
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +67,8 @@ class Preview:
 
 
 class SetupService:
-    def __init__(self, config_dir, picker, opener=None):
+    def __init__(self, config_dir, picker, opener=None, *, official=False):
+        self.official = official
         self.config_dir = Path(config_dir).resolve()
         self.picker = picker
         self.opener = opener
@@ -133,6 +135,23 @@ class SetupService:
             except (SetupError, *STORAGE_ERRORS):
                 return {"state": "unavailable", "library_epoch": self.epoch,
                         "message": ERRORS["unavailable"][1]}
+
+    @contextmanager
+    def automatic_stage(self, expected, *, notification=False):
+        """仅供正式调度入口。短时锁内核验或写回，网络、模型调用留在锁外。"""
+        if not self.official or not self.config_dir.is_dir():
+            yield ()
+            return
+        with self.lock, store.write_lock(self.config_dir):
+            allowed = ()
+            try:
+                state, location = self._current()
+                settings = state.get("settings")
+                if settings and (not notification or settings["notify"]):
+                    allowed = automatic_directions(location, settings, expected, official=self.official)
+            except (SetupError, *STORAGE_ERRORS):
+                pass  # 失联或无法识别时停止，禁止新建替代库。
+            yield allowed
 
     def read(self, lookup, key, epoch):
         with self.lock:

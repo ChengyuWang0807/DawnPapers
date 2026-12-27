@@ -1,9 +1,12 @@
-"""只用内存里的库身份和设置，不触发调度。"""
+"""使用内存数据和独立临时库，不触发调度。"""
 
+from pathlib import Path
+import tempfile
 import unittest
 
 from dawn_papers.automation import automatic_directions
-from dawn_papers.store import DEFAULTS
+from dawn_papers.service import SetupService
+from dawn_papers.store import DEFAULTS, create_library, inspect_library
 
 
 class AutomaticDirectionsTests(unittest.TestCase):
@@ -72,3 +75,52 @@ class AutomaticDirectionsTests(unittest.TestCase):
                 settings = {**self.settings, **changes}
                 allowed = automatic_directions(self.current, settings, self.task, official=True)
                 self.assertEqual(allowed, ())
+
+
+class AutomaticLibraryTests(unittest.TestCase):
+    def test_only_active_library_after_restart_and_round_trip(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = Path(root) / "config"
+            a, b = Path(root) / "A", Path(root) / "B"
+            for folder, auto in ((a, True), (b, False)):
+                folder.mkdir()
+                create_library(folder, {**DEFAULTS, "directions": ["Agent"],
+                                        "auto_run": auto, "notify": False})
+            ui = SetupService(config, iter([a, b, a]).__next__)
+            scheduler = SetupService(config, None, official=True)
+
+            def switch(folder, operation):
+                epoch = ui.bootstrap()["library_epoch"]
+                preview = ui.pick({"library_epoch": epoch})
+                state = ui.write("confirm", {"library_epoch": epoch, "operation_id": operation,
+                                             "pick_id": preview["pick_id"]})
+                return {"library_id": inspect_library(folder).library_id,
+                        "library_epoch": state["library_epoch"]}
+
+            with scheduler.automatic_stage(None) as topics:
+                self.assertFalse(topics)
+            first = switch(a, "a")
+            with ui.automatic_stage(first) as topics:
+                self.assertFalse(topics)
+            with scheduler.automatic_stage(first) as topics:
+                self.assertEqual(topics, ("Agent",))
+            with scheduler.automatic_stage(first, notification=True) as topics:
+                self.assertFalse(topics)
+            second = switch(b, "b")
+            for task in (first, second):
+                with scheduler.automatic_stage(task) as topics:
+                    self.assertFalse(topics)
+            third = switch(a, "a-again")
+            scheduler = SetupService(config, None, official=True)
+            with scheduler.automatic_stage(first) as topics:
+                self.assertFalse(topics)
+            with scheduler.automatic_stage(third) as topics:
+                self.assertEqual(topics, ("Agent",))
+            ui.write("patch", {"library_epoch": third["library_epoch"], "operation_id": "pause",
+                               "changes": {"directions": []}, "field_revisions": {"directions": 1}})
+            with scheduler.automatic_stage(third) as topics:
+                self.assertFalse(topics)
+            a.rename(Path(root) / "detached")
+            with scheduler.automatic_stage(third) as topics:
+                self.assertFalse(topics)
+            self.assertFalse(a.exists())
