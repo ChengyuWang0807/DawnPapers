@@ -166,8 +166,11 @@ def _pages(data, identifier, title, cancelled):
             yield index + 1, excerpt, _preview(doc, index)
 
 
-def _paper(candidate, folder, prefix, cancelled):
+def _paper(candidate, folder, prefix, cancelled, already_seen):
     identifier, version, dates = _paper_version(candidate, cancelled)
+    # 榜单常省略修订号。先按原始发布页确定版本，确认确有新内容才下载全文。
+    if already_seen and already_seen(dict(candidate, version=version, **dates)):
+        return None
     data = net.get("https://arxiv.org/pdf/" + identifier, cancelled, limit=_PDF_LIMIT, timeout=40)
     url = "https://arxiv.org/abs/" + identifier
     assets, refs = {}, []
@@ -442,8 +445,8 @@ def _web(candidate, cancelled):
     return url, text, changes
 
 
-def verify(candidate, folder, *, cancelled):
-    """只给通过核验的候选补原文信息。不能访问或无法匹配时保留为线索。"""
+def verify(candidate, folder, *, cancelled, already_seen=None):
+    """已见版本返回 None。不能访问或无法匹配时返回空证据，保留为线索。"""
     if cancelled():
         return [], {}
     event = candidate["event_id"]
@@ -451,7 +454,10 @@ def verify(candidate, folder, *, cancelled):
         event.encode()).hexdigest()[:24]
     try:
         if candidate["material"] == "paper":
-            refs, assets, dates = _paper(candidate, Path(folder), prefix, cancelled)
+            paper = _paper(candidate, Path(folder), prefix, cancelled, already_seen)
+            if paper is None:
+                return None
+            refs, assets, dates = paper
             candidate.update(dates, version=refs[0]["version"], url=refs[0]["url"], verification="verified")
             return refs, assets
         url, text, changes = _web(candidate, cancelled)

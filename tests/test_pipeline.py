@@ -5,6 +5,7 @@ import json
 from unittest.mock import patch
 
 from dawn_papers import artifacts, catalog, feedback, jobs, pipeline, publication, reading, store
+from dawn_papers.evidence import verify as verify_original
 from test_jobs import TempLibrary
 
 
@@ -376,6 +377,49 @@ class PipelineTests(TempLibrary):
         new = self.manager.submit(self.request("today"), wait=True)
         self.assertEqual(new["saved"], 0)
         self.assertEqual(len(list(self.folder.rglob("*.pdf"))), 1)
+
+    def test_relisted_paper_checks_version_before_downloading_again(self):
+        from test_evidence_live import sample_pdf
+
+        self.save(initial_limit=1)
+        # 让真实的 arXiv 版本解析、下载和渲染路径读取固定响应。
+        self.verify.side_effect = verify_original
+        paper = dict(batch(1, material="paper")[0], original_title="Synthetic Study",
+                     external_id="2401.12345", url="https://arxiv.org/abs/2401.12345", version=None)
+
+        def version(number):
+            return (f'<meta property="og:url" content="{paper["url"]}v{number}">'
+                    '<meta name="citation_title" content="Synthetic Study">'
+                    '<strong>[v1]</strong> Sat, 11 Jul 2026 12:30:00 UTC '
+                    + ('<strong>[v2]</strong> Sun, 12 Jul 2026 23:30:00 UTC' if number == 2 else '')).encode()
+
+        with patch.object(pipeline.evidence.net, "get") as get:
+            get.side_effect = [version(1), sample_pdf("v1")]
+            self.assertEqual(self.generate([paper])["saved"], 1)
+            self.assertEqual(get.call_count, 2)
+            first = self.issue()["cards"][0]["card_id"]
+            self.clock += timedelta(days=1)
+            self.day = self.clock.date().isoformat()
+            get.reset_mock()
+            get.side_effect = [version(1), sample_pdf("v1")]
+            # 当日仍上榜。定向补查返回空，不额外造一条新的无版本候选。
+            self.fetcher.side_effect = lambda **kw: ([] if kw["queries"] else [paper], [report()])
+            repeated = self.manager.submit(self.request("same"), wait=True)
+            self.assertEqual(repeated["saved"], 0)
+            self.assertEqual(get.call_count, 1)
+            self.assertFalse(repeated["warnings"])
+            with store.open_library(self.folder) as (db, _):
+                self.assertFalse(publication.pool(db, self.day))
+            get.reset_mock()
+            get.side_effect = [version(2), sample_pdf("v2", pages=[
+                ["Synthetic Study", "Abstract", "We compare a revised benchmark and new baseline. " * 4,
+                 "arXiv:2401.12345v2"]])]
+            updated = self.manager.submit(self.request("update"), wait=True)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(updated["saved"], 1)
+            card = self.issue()["cards"][0]
+            self.assertEqual((card["version"], card["follow_up_to"]), ("v2", first))
+            self.assertEqual(len(list(self.folder.rglob("*.pdf"))), 2)
 
     def test_prior_release_skipped_before_prompt_and_newer_links_back(self):
         self.save(initial_limit=1)

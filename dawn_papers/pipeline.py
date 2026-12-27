@@ -194,6 +194,10 @@ class Editor:
         if failed:
             task.warning(f"{failed} 个采集渠道暂不可用，可在来源中查看。")
 
+    def _already_seen(self, paper):
+        return (artifacts.identify(paper)["event_id"] in self.used
+                or _older(paper, self.previous_times))
+
     def verify(self, row):
         task = self.task
         if task.cancelled():
@@ -204,7 +208,12 @@ class Editor:
         try:
             with TemporaryDirectory(prefix="dawn-evidence-") as root:
                 temp = Path(root).resolve()
-                refs, assets = evidence.verify(item, temp, cancelled=task.cancelled)
+                result = evidence.verify(item, temp, cancelled=task.cancelled, already_seen=self._already_seen)
+                if result is None:
+                    with task.transaction(write=True) as (db, _, _):
+                        publication.forget_pending(db, self.day, row["event_id"])
+                    return None
+                refs, assets = result
                 if not refs or not _eligible(item, task.clock()):
                     raise ValueError("未能核实原文或不在本期范围。")
                 if item["material"] == "paper" and not assets:
