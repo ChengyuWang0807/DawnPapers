@@ -33,6 +33,11 @@ credentials*.json
 secrets*.json
 
 # Tooling
+/dist/
+/build/
+/runtime/
+/skills/dawn-papers/application.txt
+/skills/dawn-papers/.dawn-files.json
 __pycache__/
 *.py[cod]
 .venv/
