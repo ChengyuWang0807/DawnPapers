@@ -126,6 +126,7 @@ class FrontendTests(unittest.TestCase):
           assert(selected() === 9 && noSave(), "初始状态");
           assert(!$("advanced").open && $("personal").hidden, "首次设置范围");
           assert($("reading_time").value === defaultTime, "读取服务默认值");
+          assert($("initial_limit").value === "10" && $("append_count").value === "5", "新库默认首批 10、每次追加 5");
           assert(document.querySelectorAll("[type=time]").length === 1, "唯一时间");
           await click("pick", sample.empty);
           assert(last().path === "/setup/pick" && last().method === "POST", "选择目录");
@@ -145,6 +146,7 @@ class FrontendTests(unittest.TestCase):
           const create = last().data;
           assert(create.pick_id === sample.empty.pick_id && create.operation_id, "选择凭据和操作编号");
           assert(!create.settings.directions.length && !create.display_path, "全关且不传路径");
+          assert(create.settings.initial_limit === 10 && create.settings.append_count === 5, "收起高级设置也能使用默认值");
           assert(!$("personal").hidden && $("notice").textContent.includes("已保存"), "进入个人设置");
           input("research_preference", "关注推理效率");
           const next = structuredClone(sample.ready);
@@ -178,23 +180,39 @@ class FrontendTests(unittest.TestCase):
           assert(noSave() && !$("path").textContent, "目录变化");
           await click("pick", sample.existing);
           assert($("options").disabled && !selected(), "原库只读");
+          $("advanced").querySelector("summary").click();
+          assert($("advanced").open && $("initial_limit").matches(":disabled") &&
+                 $("append_count").matches(":disabled"), "可展开查看已有库数量，关联前只读");
           assert(innerWidth <= 540 && document.documentElement.scrollWidth <= innerWidth, "窄屏不溢出");
           await click("save", sample.ready);
           assert(!("settings" in last().data) && last().data.pick_id === sample.existing.pick_id, "原样关联");
+          assert(!$("advanced").open && $("initial_limit").matches(":enabled"), "关联后可编辑");
         """, width=520)
 
     def test_only_batch_counts(self):
         self.exercise("""
           await click("pick", sample.empty);
           await click("save", sample.ready);
+          const advanced = $("advanced");
+          assert(!advanced.open && !advanced.contains($("research_preference")), "偏好单独展示");
+          advanced.querySelector("summary").click();
           for (const key of ["initial_limit", "append_count"]) {
+            assert(advanced.contains($(key)) && $(key).getClientRects().length, "数量在高级设置中");
             input(key, "5.00000000000000001");
             assert(!$(key).checkValidity(), "单次设置禁止舍入小数");
-            input(key, "10");
+            input(key, "15");
+            assert($(key).checkValidity(), "单次允许 15 条");
           }
-          await click("save", {...sample.ready, settings:{...sample.ready.settings, initial_limit:10, append_count:10}});
+          assert(document.documentElement.scrollWidth <= innerWidth, "高级设置在窄屏不溢出");
+          input("append_count", "16");
+          advanced.open = false;
+          const before = calls.length;
+          await click("save");
+          assert(advanced.open && calls.length === before, "数量非法时展开并阻止提交");
+          input("append_count", "8");
+          await click("save", {...sample.ready, settings:{...sample.ready.settings, initial_limit:15, append_count:8}});
           const counts = last().data.changes;
-          assert(counts.initial_limit === 10 && counts.append_count === 10 &&
+          assert(counts.initial_limit === 15 && counts.append_count === 8 &&
                  Object.keys(counts).length === 2, "仅提交两个单次数量");
         """, width=390)
 

@@ -94,6 +94,12 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--red); flex
 input[type=time], input[type=number] { font-family: Georgia, serif; padding: 6px 10px; }
 textarea { width: 100%; resize: vertical; margin-top: 12px; }
 summary { width: fit-content; margin-top: 12px; color: var(--muted); }
+#advanced { border-top: 1px solid var(--rule); padding: 0 0 12px 52px; }
+#advanced summary { font-size: 18px; color: var(--ink); }
+#advanced summary::marker { color: var(--red); }
+#advanced summary small { margin-left: 8px; font-family: "Microsoft YaHei", sans-serif; }
+#advanced input { width: 4.5em; }
+#options:disabled #advanced .schedule { color: var(--muted); }
 footer { justify-content: flex-end; flex-wrap: wrap; padding-top: 12px; }
 #progress { margin-right: auto; }
 #save { padding: 11px 26px; background: var(--red); color: white; border-color: var(--red); font-size: 19px; }
@@ -118,6 +124,7 @@ footer { justify-content: flex-end; flex-wrap: wrap; padding-top: 12px; }
 @media (max-width: 760px) {
   main { margin: 0; }
   .location { display: block; }
+  #advanced { padding-left: 0; }
   .chooser { margin-top: 12px; gap: 0 8px; }
   #directions label { font-size: 16px; gap: 8px; }
   section { padding: 16px 0; }

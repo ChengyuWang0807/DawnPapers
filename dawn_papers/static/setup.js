@@ -311,6 +311,8 @@ function edited() {
   update();
 }
 byId("setup").addEventListener("input", edited);
+// 数量填错后即使收起了高级设置，保存时也要让浏览器能定位到输入框。
+byId("advanced").addEventListener("invalid", () => { byId("advanced").open = true; }, true);
 byId("toggle").onclick = () => {
   const enable = boxes.some(box => !box.checked);
   for (const box of boxes) box.checked = enable;
