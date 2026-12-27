@@ -347,3 +347,119 @@ class PublicationTests(unittest.TestCase):
             pub.remember(db, DAY, [candidate("p") | dict(heat=10, assets={})], [])
             self.assertEqual(pub.pool(db, DAY), [item | {"heat": 10}])
             self.assertFalse(feedback._has_table(db, "assets"))
+
+    def test_cross_day_all_duplicates_and_only_brief_remaining(self):
+        self.write([entry("a"), entry("b")], day=NEXT, draft=True)
+        self.write([entry("a"), entry("b")], append=True)
+        with store.open_library(self.root, writable=True) as (db, _):
+            self.assertFalse(pub.promote(db, self.root, NEXT)["changed"])
+            self.assertIsNone(pub.snapshot(db, NEXT)["issue"])
+            self.assertFalse(pub.has_draft(db, NEXT))
+            self.assertEqual(pub.publish(db, self.root, NEXT, [entry("x", phase="预告")], [],
+                                         draft=True, limit=0)["briefs"], 1)
+            self.assertEqual(pub.promote(db, self.root, NEXT)["briefs"], 1)
+            self.assertEqual(pub.snapshot(db, NEXT)["initial_saved"], 0)
+            self.assertFalse(pub.promote(db, self.root, NEXT)["changed"])
+
+    def test_draft_uses_current_library_and_current_directions(self):
+        self.write([entry("a"), entry("product", phase="预告")], draft=True)
+        other = self.root.parent
+        with TemporaryDirectory(dir=other) as folder:
+            second = Path(folder)
+            store.create_library(second, store.DEFAULTS)
+            with store.open_library(second, writable=True) as (db, _):
+                self.assertFalse(pub.has_draft(db, DAY))
+                pub.publish(db, second, DAY, [entry("b")], [], draft=True)
+                self.assertEqual(pub.promote(db, second, DAY)["first_new_card_id"], "c-b")
+
+        lib = store.inspect_library(self.root)
+        paused = store.save_settings(self.root, lib.library_id, dict(directions=[], auto_run=False),
+                                     lib.field_revisions)
+        with store.open_library(self.root, writable=True) as (db, _):
+            self.assertFalse(pub.has_draft(db, DAY))
+            self.assertFalse(pub.promote(db, self.root, DAY)["changed"])
+            self.assertIsNone(pub.snapshot(db, DAY)["issue"])
+        store.save_settings(self.root, lib.library_id, dict(directions=["AI 产品"]), paused.field_revisions)
+        with store.open_library(self.root, writable=True) as (db, _):
+            self.assertTrue(pub.has_draft(db, DAY))
+            self.assertEqual(pub.draft_count(db, DAY), 0)
+            self.assertEqual(pub.promote(db, self.root, DAY)["briefs"], 1)
+            self.assertEqual(pub.snapshot(db, DAY)["used"], ["product"])
+            # 临时主题显式追加由调用方授权，不套用日常方向。
+            self.assertEqual(pub.publish(db, self.root, DAY, [entry("manual")], [], append=True)["saved"], 1)
+
+    def test_day_pool_does_not_backdate_or_autofill_old_candidates(self):
+        earlier, later = "2026-09-01", "2026-12-29"
+        seen = candidate("x") | dict(event_at="2026-09-01T20:00:00-07:00", verification="verified",
+                                      evidence=entry("x")["evidence"], written={"title": "已核实"})
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, earlier, [seen], [])
+            pub.remember(db, later, [candidate("future")], [])
+            self.assertEqual(pub.pool(db, DAY), [])
+            pub.remember(db, DAY, [candidate("x")], [scan(0, 1)])
+            current = pub.pool(db, DAY)[0]
+            self.assertEqual(current["event_at"], seen["event_at"])
+            self.assertEqual(current["written"], seen["written"])
+            state = pub.snapshot(db, DAY)
+            self.assertEqual(pub.pool(db, DAY, used=state["used"]), [current])
+            pub.publish(db, self.root, DAY, [entry("x")], [])
+            self.assertFalse(pub.publish(db, self.root, NEXT, [entry("x")], [])["changed"])
+            self.assertEqual(pub.pool(db, DAY), [])
+
+    def test_failed_coverage_then_disjoint_backfill_and_rollback(self):
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, DAY, [], [scan(1, 3, "failed"), scan(5, 7), scan(6, 8)])
+            pub.remember(db, DAY, [], [scan(1, 3)], targeted=True)
+            self.assertEqual(pub.snapshot(db, DAY)["cursors"], {})
+            pub.remember(db, DAY, [], [scan(1, 4)])
+            self.assertEqual(pub.snapshot(db, DAY)["cursors"]["公告"], scan(1, 4)["covered"][1])
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, NEXT, [], [scan(3, 6)])
+            self.assertEqual(pub.snapshot(db, NEXT)["cursors"]["公告"], scan(6, 8)["covered"][1])
+            db.rollback()
+        self.assertEqual(self.read()["cursors"]["公告"], scan(1, 4)["covered"][1])
+
+    def test_legacy_database_read_only_and_lazy_backfill(self):
+        self.write([entry("a")])
+        self.write([entry("b")], append=True)
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, DAY, [candidate("a"), candidate("c")], [scan(0, 2)])
+            state = pub.snapshot(db, DAY)
+            db.execute("DROP TABLE publication_index")
+            db.execute("DROP TABLE publication_progress")
+        with store.open_library(self.root) as (db, _):
+            self.assertEqual(pub.snapshot(db, DAY), state)
+            self.assertEqual(pub.pool(db, DAY), [candidate("c")])
+            self.assertFalse(feedback._has_table(db, "publication_index"))
+            self.assertFalse(feedback._has_table(db, "publication_progress"))
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.publish(db, self.root, NEXT, [entry("c", "w-a")], [])
+            pub.remember(db, NEXT, [], [scan(2, 4)])
+            self.assertEqual(pub.snapshot(db, DAY)["initial_saved"], 1)
+            self.assertEqual(pub.snapshot(db, NEXT)["issue"]["cards"][0]["follow_up_to"], "c-a")
+            self.assertEqual(pub.snapshot(db, NEXT)["cursors"]["公告"], scan(2, 4)["covered"][1])
+            self.assertEqual(pub.pool(db, DAY), [])
+
+    def test_rediscovery_cannot_replace_verified_source_with_aggregator_metadata(self):
+        source = candidate("verified") | dict(
+            verification="verified", original_title="原帖限定条件", event_at=DAY + "T07:30:00+08:00",
+            publisher="原作者", phase="预告", published_at=DAY + "T07:00:00+08:00",
+            product="工具", authors=["原作者"], display_name="官方名称", version="v1",
+            excerpt="尚未兑现", external_id="original", heat=1, institutions=["原机构"],
+            metadata={"scope": "部分账号"})
+        for proof in (False, True):
+            with self.subTest(evidence=proof), store.open_library(self.root, writable=True) as (db, _):
+                verified = source.copy()
+                if proof:
+                    verified.update(evidence=entry("verified")["evidence"], written={"title": "核实稿"})
+                pub.remember(db, DAY, [verified], [])
+                aggregate = candidate("verified") | dict(
+                    source_id="聚合站", original_title="全部到账", event_at=None, publisher="转载者",
+                    phase="兑现", published_at=None, product="其他", authors=[], display_name="推测",
+                    url="https://example.org/copy", excerpt="转发", external_id="copy", version="v2",
+                    heat=20, discovered_via=["B", "A"], institutions=[], metadata={"scope": "全部"},
+                    spurious="未经核实的来源字段")
+                pub.remember(db, NEXT, [aggregate], [], targeted=True)
+                self.assertEqual(pub.pool(db, NEXT), [verified | dict(heat=20, discovered_via=["A", "B"])])
+                self.assertEqual(pub.pool(db, DAY), [verified])
+                db.rollback()

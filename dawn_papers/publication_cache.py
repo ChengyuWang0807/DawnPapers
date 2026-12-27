@@ -56,49 +56,62 @@ def coverage_rows(coverage):
     return coverage
 
 
-def cursors(db):
-    if not feedback._has_table(db, "publication_scans"):
-        return {}
-    # 从首次请求的起点拼接真实区间。后到的补漏可接回已成功的后半段。
-    starts, ranges = {}, {}
-    for body, in db.execute("SELECT body FROM publication_scans WHERE targeted=0 ORDER BY rowid"):
-        row = json.loads(body)
-        key = row["channel"]
-        starts.setdefault(key, _instant(row["requested"][0]))
-        if row["status"] in ("partial", "failed") or row["gaps"] or not row["covered"]:
+def _advance(progress, row):
+    # 失败时保留首次请求起点。缺口后的成功区间暂存，等补漏后一起推进。
+    state = progress.setdefault(row["channel"], dict(start=row["requested"][0], end=None, pending=[]))
+    if row["status"] in ("partial", "failed") or row["gaps"] or not row["covered"]:
+        return
+    left, right = _interval(row["covered"])
+    requested, until = _interval(row["requested"])
+    if left > requested or right < until:
+        return
+    cursor = _instant(state["end"] or state["start"])
+    pending = []
+    for span in sorted(state["pending"] + [row["covered"]], key=lambda t: _instant(t[0])):
+        left, right = _interval(span)
+        if right <= cursor:
             continue
-        left, right = _interval(row["covered"])
-        requested, until = _interval(row["requested"])
-        if left <= requested and right >= until:
-            ranges.setdefault(key, []).append((left, right, row["covered"][1]))
+        if left <= cursor:
+            cursor, state["end"] = right, span[1]
+        elif pending and left <= _instant(pending[-1][1]):
+            if right > _instant(pending[-1][1]):
+                pending[-1] = [pending[-1][0], span[1]]
+        else:
+            pending.append(span)
+    state["pending"] = pending
+
+
+def _progress(db):
+    if feedback._has_table(db, "publication_progress"):
+        return {key: json.loads(body) for key, body in db.execute(
+            "SELECT channel,body FROM publication_progress")}
     result = {}
-    for key, spans in ranges.items():
-        cursor = starts[key]
-        for left, right, stamp in sorted(spans):
-            if left <= cursor < right:
-                cursor = right
-                result[key] = stamp
+    if feedback._has_table(db, "publication_scans"):
+        for body, in db.execute("SELECT body FROM publication_scans WHERE targeted=0 ORDER BY rowid"):
+            _advance(result, json.loads(body))
     return result
+
+
+def cursors(db):
+    return {key: state["end"] for key, state in _progress(db).items() if state["end"]}
 
 
 def _merge(old, new):
     if old.get("work_id") and new.get("work_id", old["work_id"]) != old["work_id"]:
         raise ValueError("候选事件与既有作品冲突。")
-    # 不能让重复采集的元数据冲掉可直接复用的证据、写卡结果及附件。
-    merged = old | new
-    if old.get("evidence") and not new.get("evidence"):
-        for key in ("evidence", "written", "assets", "url", "version", "excerpt", "source_id"):
-            if key in old:
-                merged[key] = old[key]
+    # 聚合站重发现只更新热度与发现渠道。原题、时间等全部按已核验原文保留。
+    if (old.get("evidence") or old.get("verification") == "verified") and not new.get("evidence"):
+        merged = old.copy()
+        if new.get("heat") is not None:
+            merged["heat"] = new["heat"]
     else:
-        if new.get("evidence") and new["evidence"] != old.get("evidence"):
-            for key in ("assets", "written"):
+        merged = old | new
+        for key in ("assets", "written"):
+            if new.get("evidence") and new["evidence"] != old.get("evidence"):
                 if key not in new:
                     merged.pop(key, None)
-        else:
-            for key in ("written", "assets"):
-                if old.get(key) and not new.get(key):
-                    merged[key] = old[key]
+            elif old.get(key) and not new.get(key):
+                merged[key] = old[key]
     if old.get("verification") == "verified":
         merged["verification"] = "verified"
     merged["discovered_via"] = list(dict.fromkeys(
@@ -151,6 +164,15 @@ def remember(db, day, candidates, coverage, *, targeted=False):
                 ON CONFLICT(day,event_id) DO UPDATE SET body=excluded.body""",
                        (day, key, dumps(item)))
     if scans:
+        if not targeted:
+            progress = _progress(db)
+            for row in coverage:
+                _advance(progress, row)
+            db.execute("""CREATE TABLE IF NOT EXISTS publication_progress (
+                channel TEXT PRIMARY KEY, body TEXT NOT NULL)""")
+            db.executemany("""INSERT INTO publication_progress VALUES (?, ?)
+                ON CONFLICT(channel) DO UPDATE SET body=excluded.body WHERE body<>excluded.body""",
+                           ((key, dumps(state)) for key, state in progress.items()))
         db.execute("""CREATE TABLE IF NOT EXISTS publication_scans (
             day TEXT NOT NULL, targeted INTEGER NOT NULL, body TEXT NOT NULL)""")
         db.executemany("INSERT INTO publication_scans VALUES (?, ?, ?)", scans)
