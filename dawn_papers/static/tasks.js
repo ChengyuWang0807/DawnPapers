@@ -1,0 +1,234 @@
+// 状态查询不会启动任务。仅按钮操作提交写请求，同次未确认的请求沿用原编号。
+const clock = new Intl.DateTimeFormat("zh-CN", {
+  timeZone:"Asia/Shanghai", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",
+});
+
+export function timeLabel(value) {
+  const date = new Date(value);
+  return value && Number.isFinite(date.getTime()) ? clock.format(date) : value;
+}
+
+export function scheduleLabel(state) {
+  const status = state.schedule_status || "尚未确认本机计划状态";
+  return status + (state.next_run ? " · 下次运行 " + timeLabel(state.next_run) + "（北京时间）" : "");
+}
+
+export function coverageLabel(item) {
+  const labels = {complete:"已检查", empty:"未发现内容", unchanged:"无变化", partial:"有缺口", failed:"检查失败"};
+  return [item.channel || item.source_id, labels[item.status] || "未检查",
+    Number.isInteger(item.count) && item.status !== "failed" && item.count + " 条线索",
+    item.message].filter(Boolean).join(" · ");
+}
+
+export function taskPanel({request, epoch, settings, displayed, sync, view, stale}) {
+  const $ = id => document.getElementById(id);
+  const scope = "?epoch=" + encodeURIComponent(epoch);
+  const panel = $("task"), toggle = $("task-toggle"), meter = $("task-meter");
+  const update = $("check-update"), create = $("generate"), append = $("append");
+  const jobPath = job => "/tasks/" + encodeURIComponent(job.job_id);
+  const active = (value = job) => ["running","retry_wait"].includes(value?.status);
+  let state, job, timer, busy = false, expired = false, pending, sequence = 0;
+  let blocked = false, hiddenByUser = false, compact = false, needsClear = false;
+
+  function redraw() {
+    const daily = displayed();
+    const current = state && daily?.day === state.today;
+    update.hidden = !state || !daily;
+    update.textContent = current ? "检查更新" : state?.revision ? "检查今日更新" : "生成今日日报";
+    update.title = state ? state.today + (state.prepared ? " · 已预备 " + state.prepared + " 条" : "") : "";
+    create.hidden = !state || daily !== null;
+    create.textContent = state?.revision ? "读取今日日报" : "生成今日日报";
+    append.hidden = !current;
+    append.textContent = "再加 " + settings.append_count + " 条";
+    for (const el of [update, append, create]) el.disabled = busy || active() || expired || blocked;
+    $("task-refresh").hidden = expired || !blocked;
+    $("task-refresh").disabled = busy;
+    panel.hidden = expired || hiddenByUser || !(job || busy || blocked);
+    toggle.setAttribute("aria-expanded", String(!compact));
+    $("task-body").hidden = compact;
+    if (panel.hidden) return;
+    const kind = job?.action === "append" ? "追加" : "出刊";
+    const status = {running:"进行中", done:"已完成", failed:"失败", cancelled:"已停止", retry_wait:"等待重试"};
+    toggle.textContent = (job ? kind + " · " + status[job.status] : "出刊任务") + (compact ? "　展开" : "　收起");
+    $("task-stage").textContent = busy ? "正在确认操作…" : [job?.day, job?.stage].filter(Boolean).join(" · ");
+    const counts = [];
+    if (Number.isInteger(job?.found)) counts.push("线索 " + job.found + " 条");
+    const measured = job?.total > 0 && Number.isInteger(job.checked) && job.checked >= 0 && job.checked <= job.total;
+    if (measured) counts.push("已核验 " + job.checked + " / " + job.total);
+    meter.hidden = !active() || !measured;
+    if (measured) { meter.max = job.total; meter.value = job.checked; }
+    if (Number.isInteger(job?.saved)) counts.push("已" + (job.action === "append" ? "追加 " : "保存 ") + job.saved + " 条");
+    if (job?.briefs) counts.push("短讯 " + job.briefs + " 条");
+    if (Number.isInteger(job?.pdf_count)) counts.push("PDF " + job.pdf_count + " 份");
+    const elapsed = (active() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.started_at);
+    if (elapsed >= 0) counts.push("用时 " + Math.floor(elapsed / 1000) + " 秒");
+    $("task-count").textContent = counts.join(" · ");
+    const gap = job?.target - job?.saved;
+    const detail = [job?.message, job?.reason, ...(job?.warnings ?? [])];
+    if (job?.status === "done" && !job.saved && !job.briefs && !detail.some(Boolean)) {
+      detail.push("本次没有新增内容。");
+    }
+    if (job?.action === "append" && gap > 0 && !active()) {
+      detail.push("本次还有 " + gap + " 条未追加。");
+    }
+    if (job?.status === "retry_wait" && state?.next_run) detail.push(scheduleLabel(state));
+    if (needsClear) detail.push("当前筛选隐藏了新增内容。");
+    $("task-info").textContent = [...new Set(detail.filter(Boolean))].join("\n");
+    if (job?.coverage?.length) {
+      const list = document.createElement("details");
+      const label = document.createElement("summary");
+      label.textContent = "来源进度 · " + job.coverage.length + " 个渠道";
+      list.open = expanded;
+      list.ontoggle = () => { if (list.isConnected) expanded = list.open; };
+      list.append(label, job.coverage.map(coverageLabel).join("\n"));
+      $("task-info").append(list);
+    }
+    $("task-stop").hidden = !active();
+    $("task-retry").hidden = !["retry_wait","failed"].includes(job?.status);
+    $("task-read").hidden = !blocked;
+    $("task-view").hidden = active() || !job?.first_new_card_id;
+    $("task-view").textContent = needsClear ? "清除筛选并查看" : "查看新增内容 →";
+    $("task-close").hidden = active() || busy;
+    for (const el of panel.querySelectorAll(".task-actions button")) {
+      el.disabled = busy || (blocked && !["task-read", "task-close"].includes(el.id));
+    }
+  }
+
+  let expanded = false;
+  function disable() {
+    expired = true;
+    sequence++;
+    clearTimeout(timer);
+    redraw();
+  }
+
+  function later() {
+    clearTimeout(timer);
+    if (!expired && !blocked) timer = setTimeout(() => read(active()), active() ? 2000 : 300000);
+  }
+
+  function fail(error) {
+    if (error.code === "stale_library") {
+      disable();
+      stale(error);
+      return;
+    }
+    blocked = true;
+    compact = hiddenByUser = false;
+    $("task-error").textContent = error.status ? error.message :
+      "未收到结果。请确认本机服务仍在运行，重新读取任务状态。";
+  }
+
+  function accept(result) {
+    if (result?.job_id !== job?.job_id) {
+      expanded = needsClear = hiddenByUser = false;
+      compact = !busy && !active(result);
+    }
+    job = result;
+    blocked = false;
+    $("task-error").textContent = "";
+  }
+
+  async function receive(result) {
+    if (!result?.job_id || !result.status) throw Error();
+    const key = sequence;
+    accept(result);
+    if (active()) return;
+    const latest = await request("/tasks" + scope);
+    if (expired || key !== sequence) return;
+    state = latest;
+    if (latest.job) accept(latest.job);
+    await sync(result.day);
+  }
+
+  async function read(poll = false, conflict = false) {
+    if (busy || expired) return;
+    clearTimeout(timer);
+    const key = ++sequence;
+    try {
+      const result = await request((poll ? jobPath(job) : "/tasks") + scope);
+      if (expired || key !== sequence) return;
+      if (poll) {
+        if (result.job_id !== job.job_id) throw Error();
+        await receive(result);
+      } else {
+        if (!result.today || !Number.isInteger(result.revision)) throw Error();
+        const previous = state;
+        state = result;
+        accept(result.job);
+        if (conflict || (previous && (previous.today !== state.today || previous.revision !== state.revision))) {
+          await sync(state.today);
+        }
+      }
+    } catch (error) {
+      if (key !== sequence) return;
+      if (poll && [404,409].includes(error.status) && error.code !== "stale_library") return read(false, true);
+      fail(error);
+    } finally {
+      if (key === sequence) { redraw(); later(); }
+    }
+  }
+
+  async function submit(action) {
+    if (expired || busy || !state) return;
+    const start = action === "append" || action === "generate";
+    if (start && (active() || blocked)) return;
+    const path = start ? "/tasks" : jobPath(job) + "/" + action;
+    const data = {library_epoch:epoch};
+    if (start) {
+      const daily = displayed();
+      data.action = action;
+      data.day = state.today;
+      data.revision = daily?.day === state.today ? daily.revision : state.revision;
+    }
+    const signature = JSON.stringify([path, data]);
+    if (pending?.signature !== signature) pending = {signature, body:{...data, request_id:crypto.randomUUID()}};
+    sequence++;
+    clearTimeout(timer);
+    busy = true;
+    if (start) job = null;
+    hiddenByUser = compact = needsClear = false;
+    $("task-error").textContent = "";
+    redraw();
+    try {
+      const result = await request(path, "POST", pending.body);
+      if (expired) return;
+      await receive(result);
+      pending = null;
+    } catch (error) {
+      if (expired) return;
+      if (error.status) pending = null;
+      if (error.status === 409 && error.code !== "stale_library") {
+        busy = false;
+        await read(false, true);
+        if (!expired && !blocked) stale(error);
+      } else fail(error);
+    } finally {
+      busy = false;
+      redraw();
+      later();
+    }
+  }
+
+  toggle.onclick = () => { compact = !compact; redraw(); };
+  $("task-close").onclick = () => { hiddenByUser = true; redraw(); };
+  $("task-read").onclick = $("task-refresh").onclick = () => read(false, true);
+  $("task-stop").onclick = () => submit("cancel");
+  $("task-retry").onclick = () => submit("retry");
+  $("task-view").onclick = async () => {
+    if (busy || expired) return;
+    const selected = job;
+    try {
+      const visible = await view(selected, needsClear);
+      if (selected !== job || expired) return;
+      needsClear = !visible;
+      compact = visible;
+      redraw();
+    } catch (error) { fail(error); redraw(); }
+  };
+  update.onclick = () => submit("generate");
+  create.onclick = () => state.revision ? read(false, true) : submit("generate");
+  append.onclick = () => submit("append");
+  read();
+  return {redraw, disable};
+}

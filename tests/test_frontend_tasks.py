@@ -1,0 +1,196 @@
+"""模拟任务、来源与空间接口。临时浏览器不连接服务，不创建真实任务。"""
+
+import unittest
+
+if __package__:
+    from . import test_frontend as browser
+else:
+    import test_frontend as browser
+
+
+START = """
+const day = sample.issue.day;
+const ready = {...sample.ready, issue_days:[day]};
+ready.settings.append_count = 7;
+const job = {job_id:"job-1", day, action:"append", status:"running", stage:"正在核对原文",
+  saved:0, target:7, briefs:0, pdf_count:0, reason:null, first_new_card_id:null,
+  coverage:[{channel:"样本源",status:"partial",count:2}], warnings:[], found:2,
+  started_at:new Date().toISOString()};
+const state = {today:day, revision:1, job:null, prepared:0, next_run:null, schedule_status:null};
+const done = {...job,status:"done",saved:1,pdf_count:1,stage:"已保存",first_new_card_id:"new"};
+const updated = {...sample.issue,revision:2,cards:[...sample.issue.cards,
+  {...sample.issue.cards[0],card_id:"new",title:"新卡标题"}]};
+const settle = (delay=15) => new Promise(resolve => setTimeout(resolve,delay));
+const lastTask = () => taskCalls.at(-1);
+const find = s => document.querySelector(s);
+responses.splice(0,1,ready,sample.issue);
+"""
+
+
+@unittest.skipUnless(browser.BROWSER, "无 Chromium 浏览器")
+class TaskTests(unittest.TestCase):
+    exercise = browser.FrontendTests.exercise
+
+    def run_reader(self, scenario, setup="", width=1280):
+        self.exercise("await settle();\n" + scenario, query="", startup=START + setup, width=width)
+
+    def test_empty_create_poll_and_stop_polling(self):
+        self.run_reader("""
+          assert(taskCalls.length===1 && lastTask().path==="/tasks?epoch=e1" && !document.querySelector("article"),
+                 "进入空库只读状态");
+          assert(!$("generate").hidden && $("append").hidden,"仅可生成");
+          const run = {...job,action:"generate",target:10};
+          const result = {...done,action:"generate",first_new_card_id:"k-p"};
+          taskReplies.push(run,result,{...state,job:result});
+          responses.push(ready,sample.issue);
+          $("generate").click(); $("generate").click();
+          await settle();
+          assert(taskCalls.length===2 && lastTask().method==="POST" && lastTask().token===sessionToken,"防双击");
+          const body = lastTask().data;
+          assert(body.request_id && body.action==="generate" && body.revision===0 && body.day===day &&
+                 body.library_epoch==="e1" && Object.keys(body).length===5,"首次请求");
+          assert(!$("task").hidden && $("task-meter").hidden && $("task").innerText.includes("正在核对"),"未知进度");
+          await settle(2150);
+          assert(taskCalls[2].path==="/tasks/job-1?epoch=e1" && $("days").value===day && $("stories").children.length===3,
+                 "首次出刊后打开日报");
+          assert($("generate").hidden && !$("append").hidden && $("append").innerText.includes("7"),"新设置生效");
+          const count = taskCalls.length;
+          await settle(2100);
+          assert(taskCalls.length===count && !responses.length && !taskReplies.length,"终态停止轮询");
+        """, """
+          responses.splice(0,2,{...ready,issue_days:[]});
+          taskReplies.push({...state,revision:0});
+        """)
+
+    def test_append_filter_and_view(self):
+        self.run_reader("""
+          $("theme").click();
+          $("sources").value="X"; $("sources").dispatchEvent(new Event("change"));
+          assert(taskCalls.length===1 && !find(".brief img"),"浏览不启动任务");
+          taskReplies.push(done,{...state,revision:2,job:done});
+          responses.push(ready,updated);
+          $("append").click(); $("append").click();
+          await settle();
+          const post = taskCalls.filter(x=>x.method==="POST");
+          assert(post.length===1 && post[0].path==="/tasks" && post[0].data.action==="append" &&
+                 post[0].data.revision===1 && !("target" in post[0].data),"使用本期修订号和库中目标");
+          assert($("sources").value==="X" && document.documentElement.classList.contains("night") &&
+                 $("stories").children.length===1, "保持筛选与主题");
+          assert($("task-count").textContent.includes("PDF 1") && $("task-info").textContent.includes("6 条未追加"),
+                 "如实显示不足与 PDF 数");
+          $("task-view").click(); await settle();
+          assert($("task-view").innerText.includes("清除筛选") && $("sources").value==="X","不擅自清除");
+          $("task-view").click(); await settle();
+          assert(!$("sources").value && document.activeElement.dataset.cardId==="new","明确清除并定位");
+          assert($("task-body").hidden && !find('[data-card-id="new"] img'),"收起小窗，无图不发请求");
+          assert(document.documentElement.scrollWidth<=innerWidth,"小屏无横向溢出");
+        """, "taskReplies.push(state);", width=520)
+
+    def test_restore_collapse_cancel_retry(self):
+        self.run_reader("""
+          assert(!$("task").hidden && $("append").disabled && !$("task-meter").hidden &&
+                 $("task-meter").value===2 && $("task-meter").max===4,"恢复真实核验计数");
+          $("task-toggle").click();
+          assert($("task-body").hidden && taskCalls.length===1,"收起不取消");
+          $("task-toggle").click();
+          const stopped = {...job,status:"cancelled",stage:"已停止",saved:1};
+          taskReplies.push(stopped,{...state,job:stopped}); responses.push(ready,sample.issue);
+          $("task-stop").click(); $("task-stop").click(); await settle();
+          assert(taskCalls[1].path==="/tasks/job-1/cancel" && taskCalls[1].data.library_epoch==="e1" &&
+            taskCalls[1].data.request_id && Object.keys(taskCalls[1].data).length===2,"停止原任务一次");
+          assert($("task-stop").hidden && !$("append").disabled && $("task-count").textContent.includes("已追加 1"),
+                 "停止后保留已保存数");
+          const failure = {...job,status:"failed",reason:"找不到 CLI",stage:"生成失败",warnings:["本地仍可阅读"]};
+          taskReplies.push(failure,{...state,job:failure}); responses.push(ready,sample.issue);
+          $("append").click(); await settle();
+          assert($("task-info").textContent.includes("找不到 CLI") && !$("task-retry").hidden,"不能假报完成");
+          taskReplies.push(job); $("task-retry").click(); await settle();
+          assert(lastTask().path==="/tasks/job-1/retry" && lastTask().data.request_id &&
+                 lastTask().data.library_epoch==="e1" && !("target" in lastTask().data),"重试原任务");
+        """, "taskReplies.push({...state,job:{...job,checked:2,total:4}});")
+
+    def test_conflict_epoch_and_delayed_reply(self):
+        self.run_reader("""
+          taskReplies.push({code:"conflict",message:"期次已更新"},{...state,revision:2});
+          responses.push(ready,updated);
+          $("check-update").click(); await settle();
+          assert(taskCalls[1].data.action==="generate" && lastTask().method==="GET" && $("stories").children.length===4,
+                 "冲突回读修订，不自动重复提交");
+          let release;
+          taskReplies.push(new Promise(resolve=>release=resolve));
+          $("append").click();
+          assert(lastTask().data.revision===2,"回读后按新修订号");
+          responses.push({code:"stale_library",message:"切库"});
+          $("directory").click(); await settle();
+          release(done); await settle();
+          assert($("task").hidden && $("append").disabled && $("reader-notice").innerText.includes("已切换"),
+                 "切库后延迟成功失效");
+        """, "taskReplies.push(state);")
+
+    def test_failed_read_and_unknown_submission(self):
+        self.run_reader("""
+          assert($("stories").children.length===3 && !$("task-refresh").hidden,"任务读取失败不影响阅读");
+          taskReplies.push(state); responses.push(ready,sample.issue);
+          $("task-refresh").click(); await settle();
+          taskReplies.push("timeout"); $("append").click(); await settle();
+          const first=lastTask();
+          assert(!$("task-read").hidden && $("append").disabled, "响应丢失先读取");
+          taskReplies.push(state); responses.push(ready,sample.issue);
+          $("task-read").click(); await settle();
+          taskReplies.push(job); $("append").click(); await settle();
+          assert(lastTask().data.request_id===first.data.request_id,"未确认请求只手工重放原编号");
+        """, 'taskReplies.push("timeout");')
+
+    def test_history_directory_and_storage(self):
+        self.run_reader("""
+          assert($("append").hidden && $("check-update").textContent.includes("生成今日"),"过往不追加");
+          const info = {day,sources:[{source_id:"arXiv",count:1,total:6,publishers:["甲"],channels:["榜单"],
+            status:"partial",url:"javascript:void(0)",message:"截断"}],
+            coverage:[{channel:"榜单",status:"partial",covered:[job.started_at,job.started_at]}],
+            leads:[{source_id:"X",phase:"未确认",title:"<img src=x>",url:"https://example.org/"}]};
+          responses.push(info); $("directory").click(); await settle();
+          assert(last().path==="/sources?epoch=e1&day="+day && $("catalog").open &&
+                 $("catalog").textContent.includes("发现渠道 榜单") && $("catalog").textContent.includes("未核实") &&
+                 !find("#catalog img,#catalog a[href^=javascript]"),"目录与线索安全显示");
+          find(".source-links button").click();
+          assert($("sources").value==="arXiv" && $("stories").children.length===1,"本期入口仅筛选");
+          responses.push(info,{page:1,page_size:10,total:0,sources:["arXiv"],items:[],attachment_bytes:0,pdf_count:0});
+          $("directory").click(); await settle(); find(".source-links button:nth-of-type(2)").click(); await settle();
+          assert(!$("library").hidden && last().path.includes("source_id=arXiv") && !last().path.includes("day="),
+                 "历史查询不带本期日期");
+          assert(!calls.some(c=>c.path.includes("/storage")),"空间不预取");
+          responses.push({path:"D:/示例库",files_bytes:2048,free_bytes:1048576,database_bytes:96,reports_bytes:42,work_bytes:0});
+          find(".lib-space").click(); await settle();
+          assert(last().path==="/storage?epoch=e1" && $("space").textContent.includes("2 KiB") &&
+                 $("space").textContent.includes("1 MiB") && $("space").textContent.includes("0 B"),"分项与可用空间");
+          $("space").close(); await click("back-issue",sample.issue);
+          assert($("sources").value==="arXiv" && taskCalls.length===1,"返回仍在原筛选且未启动采集");
+        """, 'taskReplies.push({...state,today:"2026-12-27",revision:0});', width=520)
+
+    def test_schedule_is_explicit_and_not_claimed(self):
+        self.exercise("""
+          assert(!taskCalls.length && !$("schedule-check").hidden,"不按开关推断状态");
+          taskReplies.push({schedule_status:"本机未注册",next_run:null});
+          await click("schedule-check");
+          assert(lastTask().path==="/tasks?epoch=e1" && $("schedule-note").textContent==="本机未注册","实际计划");
+        """,startup=START + "responses.splice(1);")
+
+    def test_prepared_day_on_first_read_and_dedup(self):
+        setup = """
+          const prepared = {...ready,prepared_day:"2026-12-27"};
+          taskReplies.push({...state,today:prepared.prepared_day,revision:0,prepared:3});
+        """
+        self.run_reader("""
+          assert(calls[1].path==="/issues/2026-12-27?epoch=e1" && $("days").value===prepared.prepared_day,
+                 "读取今日预备稿");
+          assert(!$("append").hidden && $("check-update").textContent==="检查更新" &&
+            taskCalls.length===1 && lastTask().method==="GET","读取后可追加，无自动生成请求");
+        """,setup + 'responses.splice(0,2,prepared,{...sample.issue,day:prepared.prepared_day});')
+        self.run_reader("""
+          assert(calls.length===3 && $("days").options.length===1 && $("days").value===day &&
+            $("stories").children.length===3 && $("append").hidden,"排重为空回退已刊");
+        """,setup + 'responses.splice(0,2,prepared,{code:"not_found"},sample.issue);')
+        self.run_reader("""
+          assert(!$("generate").hidden && $("calendar").hidden && !$("days").disabled &&
+              $("paper-status").innerText.includes("还没有日报"),"无往期则回到空库");
+        """,setup + 'responses.splice(0,2,{...prepared,issue_days:[]},{code:"not_found"});')

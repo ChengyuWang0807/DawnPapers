@@ -28,11 +28,16 @@ def page(folder, scenario, *, startup="", query="?settings=1"):
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     script = (STATIC / "setup.js").read_text(encoding="utf-8")
     reader = (STATIC / "reader.js").read_text(encoding="utf-8")
+    reader = reader.replace('"/static/sunrise.png"', '"sunrise.png"')
     library = (STATIC / "library.js").read_text(encoding="utf-8")
-    reader = reader.replace('import { openLibrary, feedbackControls } from "./library.js";',
-                            "const { openLibrary, feedbackControls } = (() => {\n" +
+    tasks = (STATIC / "tasks.js").read_text(encoding="utf-8")
+    library_exports = "openLibrary, feedbackControls, artwork, libSize"
+    reader = reader.replace('import { ' + library_exports + ' } from "./library.js";',
+                            "const { " + library_exports + " } = (() => {\n" +
                             library.replace("export ", "") +
-                            "\nreturn { openLibrary, feedbackControls }; })();")
+                            "\nreturn { " + library_exports + " }; })();")
+    reader = reader.replace('import { taskPanel, timeLabel, coverageLabel } from "./tasks.js";', tasks)
+    script = script.replace('import { scheduleLabel } from "./tasks.js";', "")
     script = script.replace('import { openReader } from "./reader.js";', reader)
     for name in ("setup.css", "reader.css", "library.css", "masthead.png", "sunrise.png"):
         shutil.copyfile(STATIC / name, folder / name)
@@ -71,6 +76,8 @@ MOCK = r"""
 const $ = id => document.getElementById(id);
 const assert = (ok, name) => { if (!ok) throw Error(name); };
 const calls = [];
+const taskCalls = [];
+const taskReplies = [];
 const responses = [sample.boot];
 const pdfFiles = new Set();
 const last = () => calls.at(-1);
@@ -82,12 +89,20 @@ window.fetch = async (path, options) => {
       : new Response("", {status:404});
   }
   const {method, headers, body} = options;
+  if (path.startsWith("/tasks")) {
+    taskCalls.push({path, method, data:body && JSON.parse(body), token:headers?.["X-Session-Token"]});
+    const result = await (taskReplies.length ? taskReplies.shift() :
+      {today:sample.issue.day, revision:sample.ready.issue_days?.length ? 1 : 0, job:null, prepared:0,
+       next_run:null, schedule_status:null});
+    if (result === "timeout") throw new DOMException("timeout", "TimeoutError");
+    return Response.json(result, {status:result.code ? 409 : 200});
+  }
   calls.push({path, method, data: body && JSON.parse(body), token: headers?.["X-Session-Token"]});
   const result = responses.shift();
   if (result === undefined) throw Error("未预期的请求");
   if (result === "timeout") throw new DOMException("timeout", "TimeoutError");
   if (result === null) return new Response(null, {status: 204});
-  const status = {forbidden:403, invalid_input:422, unavailable:503}[result.code]
+  const status = {forbidden:403, not_found:404, invalid_input:422, unavailable:503}[result.code]
     ?? (result.code ? 409 : 200);
   return Response.json(result, {status, headers: {"X-Session-Token":sessionToken}});
 };
