@@ -131,6 +131,29 @@ class LookupTests(unittest.TestCase):
             dict(material="product", source_id="产品更新日志", product="ChatGPT",
                  original_title="Reset the editor layout"), ("*",)))
 
+    def test_chinese_reset_names_use_product_channels_only(self):
+        for alias, canonical in (
+            ("GPT 额度重置", "OpenAI 额度重置"), ("GPT重置", "OpenAI 重置"),
+            ("反重力重置", "Antigravity 重置"), ("谷歌反重力的额度重置", "Gemini 额度重置"),
+            ("Gemini 反重力重置", "Gemini 额度重置"),
+            ("Gemini Antigravity quota reset", "Gemini quota reset"),
+        ):
+            with self.subTest(alias=alias):
+                terms, papers = lookup._queries(alias)
+                self.assertFalse(papers)
+                expected = lookup.collect.reset_scope(canonical)
+                self.assertTrue(expected)
+                self.assertEqual(lookup.collect.reset_scope(terms[0]), expected)
+                feeds = list(lookup.collect._sources(terms))
+                self.assertTrue(feeds)
+                self.assertTrue(all(f.reset_products for f in feeds))
+                self.assertEqual([f.url for f in feeds],
+                                 [f.url for f in lookup.collect._sources([canonical])])
+        self.assertEqual(lookup.collect.reset_scope("ChatGPT重置"), ("chatgpt",))
+        self.assertEqual(lookup.collect.reset_scope("Codex重置"), ("codex",))
+        for unrelated in ("GPT 推理", "反重力算法", "GPT 额度重置论文", "GPT 研究 reset"):
+            self.assertFalse(lookup.collect.reset_scope(unrelated))
+
     def test_product_usage_instructions_are_not_reset_announcements(self):
         row = dict(material="product", source_id="产品更新日志", product="ChatGPT")
         scope = ("chatgpt",)

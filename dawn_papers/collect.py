@@ -55,17 +55,19 @@ _RESET = re.compile(r"重置|额度刷新|配额刷新|\bresets?(?:ting)?\b", re
 
 def reset_scope(term):
     compact = re.sub(r"\s+", "", term.casefold())
-    match = re.fullmatch(r"(codex|chatgpt|openai|gemini|antigravity|claude|claudecode)?的?"
+    match = re.fullmatch(r"(codex|chatgpt|openai|gpt|gemini|(?:gemini|谷歌)?(?:antigravity|反重力)|"
+                         r"claude|claudecode)?的?"
                          r"(?:(?:用量|额度|配额|次数|usage|quota|limit)?(?:重置|reset)|"
                          r"重置(?:额度|配额)|(?:额度|配额)刷新)", compact)
     if not match:
         return ()
     product = match[1]
-    if product in ("gemini", "antigravity"):
+    if product and product.endswith(("gemini", "antigravity", "反重力")):
         return ("gemini", "antigravity")
     if product in ("claude", "claudecode"):
         return ("claude",)
-    if product == "openai":
+    # 单写 GPT 时同时核对 ChatGPT、Codex 和 OpenAI，明确写产品名时限制范围。
+    if product in ("gpt", "openai"):
         return ("openai", "chatgpt", "codex")
     return (product or "*",)
 

@@ -62,7 +62,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     const targeted = paused() || (options.open && topic.value.trim());
     const prefix = targeted && displayed()?.day !== state?.today ? "为今天生成 " : targeted ? "按主题再加 " : "再加 ";
     const term = topic.value.trim().normalize("NFKC").replace(/\s/g, "").replace(/^查一下/, "");
-    const reset = /^(?:codex|chatgpt|openai|gemini|antigravity|claude|claudecode)?的?(?:(?:用量|额度|配额|次数|usage|quota|limit)?(?:重置|reset)|重置(?:额度|配额)|(?:额度|配额)刷新)$/i;
+    const reset = /^(?:codex|chatgpt|openai|gpt|gemini|(?:gemini|谷歌)?(?:antigravity|反重力)|claude|claudecode)?的?(?:(?:用量|额度|配额|次数|usage|quota|limit)?(?:重置|reset)|重置(?:额度|配额)|(?:额度|配额)刷新)$/i;
     append.textContent = options.open && reset.test(term)
       ? "核对重置并追加短讯" : prefix + amount + " 条";
   }

@@ -550,8 +550,12 @@ class TaskTests(unittest.TestCase):
           assert($("append-form").checkValidity() && !$("once-count").value && !$("once-topic").value,
                  "收起后恢复默认，清除验证错误");
           options.open=true; await settle();
-          input("once-count","1"); input("once-topic","Codex 额度重置");
-          assert($("append").textContent.includes("短讯"),"重置短讯按钮");
+          input("once-count","1");
+          for (const term of ["GPT 重置","查一下反重力重置","Gemini 反重力额度重置",
+                              "谷歌反重力重置","Gemini Antigravity quota reset","Codex 额度重置"]) {
+            input("once-topic",term);
+            assert($("append").textContent.includes("短讯"),"切换为核对产品短讯 " + term);
+          }
           const tomorrow="2026-12-27";
           const current={...state,today:tomorrow,revision:0};
           assert(delay>=5000 && delay<=6000,"不等五分钟轮询，零点回读");
