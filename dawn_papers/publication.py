@@ -13,47 +13,92 @@ from .publication_cache import remember
 __all__ = ["snapshot", "pool", "remember", "publish", "promote", "draft_count", "has_draft"]
 
 
+def _metadata(db, day=None):
+    meta = {}
+    if feedback._has_table(db, "publication_log"):
+        sql = "SELECT card_id,work_id,origin FROM publication_log"
+        if day:
+            sql += " WHERE day=?"
+        for key, work, origin in db.execute(sql + " ORDER BY rowid", (day,) if day else ()):
+            meta.setdefault(key, (work, origin))
+    return meta
+
+
+def _summary(issue, meta):
+    # 仅保留排重、首批统计和版本检查需要的字段。每次只重建发生变化的当天。
+    versions = {}
+    for ref in issue["evidence"]:
+        if ref.get("asset_id"):
+            offline_evidence._version_conflicts(ref, ref["url"], None, versions)
+    cards = []
+    for card in reversed(issue["cards"]):
+        key = card["card_id"]
+        work, origin = meta.get(key, (card.get("work_id"), "initial"))
+        cards.append((key, work, origin if card["kind"] == "regular" else "brief", card["event_ids"]))
+    return dict(cards=cards, versions=versions)
+
+
+def _summaries(db, backfill=None):
+    if feedback._has_table(db, "publication_index"):
+        for day, body in db.execute("SELECT day,body FROM publication_index ORDER BY day DESC"):
+            yield day, json.loads(body)
+    else:
+        # 旧库与样刊只读时不建表。第一次正式写入时复用本次扫描。
+        meta = _metadata(db)
+        for day, issue in library._issues(db):
+            summary = _summary(issue, meta)
+            if backfill is not None:
+                backfill.append((day, dumps(summary)))
+            yield day, summary
+
+
 class _History:
-    """以实际刊序为准，也纳入尚无登刊记录的旧样刊。"""
+    """卡片只存日期，读取正文限本期、近期反馈和需要回查的旧卡。"""
 
     def __init__(self, db, day, *, paths=None):
         check_day(day)
-        self.issue = None
+        self.db = db
+        self.issue = (reading.read_issue(db, None, day)
+                      if feedback._has_table(db, "issues") else None)
+        self.issues = {day: self.issue} if self.issue else {}
         self.initial = 0
         self.cards, self.used, self.previous = {}, {}, {}
         self.excerpts, self.versions = {}, {}
-        meta = {}
-        if feedback._has_table(db, "publication_log"):
-            for key, work, origin in db.execute(
-                    "SELECT card_id,work_id,origin FROM publication_log ORDER BY rowid"):
-                meta.setdefault(key, (work, origin))
-        for date, issue in library._issues(db):
-            if date == day:
-                self.issue = issue
-            refs = {r["evidence_id"]: r for r in issue["evidence"]}
+        self.backfill = [] if paths is not None else None
+        for date, summary in _summaries(db, self.backfill):
             if paths:
-                for ref in refs.values():
-                    pdf = paths.get(ref.get("asset_id"))
-                    if pdf:
-                        offline_evidence._version_conflicts(ref, ref["url"], pdf, self.versions)
-            for card in reversed(issue["cards"]):
-                key = card["card_id"]
-                work, origin = meta.get(key, (card.get("work_id"), "initial"))
-                self.cards[key] = card
-                if date == day and card["kind"] == "regular" and origin == "initial":
+                for asset, version in summary["versions"].items():
+                    if asset in paths:
+                        self.versions.setdefault(Path(paths[asset]), version)
+            for key, work, origin, events in summary["cards"]:
+                self.cards[key] = date
+                if date == day and origin == "initial":
                     self.initial += 1
-                for event in card["event_ids"]:
+                for event in events:
                     self.used.setdefault(event, key)
-                if work and work not in self.previous:
-                    self.previous[work] = key
-                    self.excerpts[work] = _excerpts(card, refs)
+                if work:
+                    self.previous.setdefault(work, key)
+
+    def card(self, key):
+        day = self.cards[key]
+        if day not in self.issues:
+            self.issues[day] = reading.read_issue(self.db, None, day)
+        return next(c for c in self.issues[day]["cards"] if c["card_id"] == key)
+
+    def previous_excerpts(self, work):
+        if work not in self.excerpts:
+            key = self.previous[work]
+            card = self.card(key)
+            refs = self.issues[self.cards[key]]["evidence"]
+            self.excerpts[work] = _excerpts(card, {r["evidence_id"]: r for r in refs})
+        return self.excerpts[work]
 
 
 def _excerpts(card, refs):
     return {" ".join(refs[key]["excerpt"].split()).casefold() for key in card["evidence_ids"]}
 
 
-def _interests(db, cards):
+def _interests(db, history):
     if not feedback._has_table(db, "feedback_changes"):
         return []
     rows = db.execute("""
@@ -61,27 +106,41 @@ def _interests(db, cards):
         WHERE field='interest' GROUP BY card_id HAVING value IS NOT NULL
         ORDER BY changed_at DESC,card_id LIMIT 12
     """)
-    return [dict(direction=cards[key]["direction"], title=cards[key]["title"],
-                 tags=cards[key].get("tags", []), interest=value, changed_at=stamp)
-            for key, value, stamp, _ in rows if key in cards]
+    result = []
+    for key, value, stamp, _ in rows:
+        if key in history.cards:
+            card = history.card(key)
+            result.append(dict(direction=card["direction"], title=card["title"],
+                               tags=card.get("tags", []), interest=value, changed_at=stamp))
+    return result
 
 
 def snapshot(db, day):
     history = _History(db, day)
     return dict(issue=history.issue, initial_saved=history.initial, used=list(history.used),
-                previous=history.previous, feedback=_interests(db, history.cards),
+                previous=history.previous, feedback=_interests(db, history),
                 cursors=cursors(db))
 
 
-def pool(db, day):
+def pool(db, day, *, used=None):
+    """同一库同一事务中可直接传入 snapshot 的 used；正式入刊始终重查。"""
     check_day(day)
-    used = set()
-    if feedback._has_table(db, "issues"):
-        used = {event for event, in db.execute("""
-            SELECT event.value FROM issues, json_each(issues.body, '$.cards') AS card,
-                json_each(card.value, '$.event_ids') AS event
-        """)}
-    return [json.loads(body) for event, body in candidates_for(db, day) if event not in used]
+    candidates = list(candidates_for(db, day))
+    if not candidates:
+        return []
+    if used is None:
+        used = {event for _, summary in _summaries(db)
+                for card in summary["cards"] for event in card[3]}
+    else:
+        used = set(used)
+    return [json.loads(body) for event, body in candidates if event not in used]
+
+
+def _directions(db):
+    if not feedback._has_table(db, "library"):
+        return store.DEFAULTS["directions"]
+    row = db.execute("SELECT settings FROM library").fetchone()
+    return json.loads(row[0])["directions"]
 
 
 def _draft(db, day):
@@ -89,7 +148,11 @@ def _draft(db, day):
     if feedback._has_table(db, "publication_drafts"):
         row = db.execute("SELECT body FROM publication_drafts WHERE day=?", (day,)).fetchone()
         if row:
-            return json.loads(row[0])
+            # 预备稿尚未登刊。读取时按当前库的方向重查，关自动运行不影响已有准备。
+            pending = json.loads(row[0])
+            enabled = _directions(db)
+            pending["entries"] = [e for e in pending["entries"] if e["card"]["direction"] in enabled]
+            return pending
     return {"entries": [], "coverage": []}
 
 
@@ -183,15 +246,21 @@ def _result(revision):
     return dict(saved=0, briefs=0, first_new_card_id=None, revision=revision, changed=False)
 
 
-def _save(db, issue, assets, log):
+def _save(db, issue, assets, log, backfill=()):
     db.execute("CREATE TABLE IF NOT EXISTS issues(day TEXT PRIMARY KEY, body TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS assets(asset_id TEXT PRIMARY KEY, path TEXT NOT NULL)")
     db.execute("""CREATE TABLE IF NOT EXISTS publication_log (
         day TEXT NOT NULL, card_id TEXT NOT NULL, work_id TEXT NOT NULL, origin TEXT NOT NULL,
         recommended_at TEXT NOT NULL, replaced_card TEXT)""")
+    db.execute("CREATE INDEX IF NOT EXISTS publication_log_day ON publication_log(day)")
+    db.execute("CREATE TABLE IF NOT EXISTS publication_index(day TEXT PRIMARY KEY, body TEXT NOT NULL)")
+    db.executemany("INSERT INTO publication_index VALUES (?, ?)", backfill)
     db.executemany("INSERT INTO assets VALUES (?, ?) ON CONFLICT(asset_id) DO NOTHING",
                    assets.items())
     db.executemany("INSERT INTO publication_log VALUES (?, ?, ?, ?, ?, ?)", log)
+    db.execute("""INSERT INTO publication_index VALUES (?, ?)
+                  ON CONFLICT(day) DO UPDATE SET body=excluded.body""",
+               (issue["day"], dumps(_summary(issue, _metadata(db, issue["day"])))))
     db.execute("""INSERT INTO issues VALUES (?, ?)
                   ON CONFLICT(day) DO UPDATE SET body=excluded.body""",
                (issue["day"], dumps(issue)))
@@ -221,7 +290,7 @@ class _Batch:
         if matches and (not brief or len(matches) > 1):
             return False
         prior = next(iter(matches), previous)
-        old = history.cards.get(prior)
+        old = self.issue["cards"][self.positions[prior]] if prior in self.positions else None
         update = (brief and prior in self.positions and old["kind"] == "brief"
                   and old["product"] == card["product"] and card.get("phase")
                   and old.get("phase") != card["phase"])
@@ -245,7 +314,7 @@ class _Batch:
             if previous:
                 # 事件划分由上游完成。仅变版本号、热度或改写同一段证据不重发。
                 refs = {r["evidence_id"]: r for r in entry["evidence"]}
-                if _excerpts(card, refs) <= history.excerpts[work]:
+                if _excerpts(card, refs) <= history.previous_excerpts(work):
                     return False
                 card["follow_up_to"] = previous
                 if card.get("phase") in ("更正", "已更正", "勘误", "撤回"):
@@ -272,7 +341,7 @@ class _Batch:
                 self.result["first_new_card_id"] = key
         self.log.append((self.issue["day"], key, work, origin,
                          datetime.now(timezone.utc).isoformat(), dumps(old) if update else None))
-        history.cards[key] = card
+        history.cards[key] = self.issue["day"]
         history.previous[work] = key
         history.excerpts[work] = _excerpts(card, self.refs)
         history.used.update(dict.fromkeys(card["event_ids"], key))
@@ -290,6 +359,7 @@ def publish(db, directory: Path, day, entries, coverage, *, append=False, draft=
     combined = _coverage(old_coverage, coverage)
     if draft:
         # 上一次保存的预备稿不占本次新增数。草稿仅存原始输入，转正时重新排重。
+        enabled = _directions(db)
         for entry in pending["entries"]:
             batch.add(directory, deepcopy(entry), len(pending["entries"]))
         batch.result = _result(issue["revision"])
@@ -297,6 +367,8 @@ def publish(db, directory: Path, day, entries, coverage, *, append=False, draft=
     for entry in entries:
         try:
             _validate(entry, day)
+            if draft and entry["card"]["direction"] not in enabled:
+                continue
             if batch.add(directory, deepcopy(entry), limit) and draft:
                 pending["entries"].append(entry)
         except (KeyError, AttributeError, TypeError, IndexError) as exc:
@@ -317,7 +389,7 @@ def publish(db, directory: Path, day, entries, coverage, *, append=False, draft=
         issue["revision"] += 1
         issue["coverage"] = combined
         issue["evidence"] = list(batch.refs.values())
-        _save(db, issue, batch.assets, batch.log)
+        _save(db, issue, batch.assets, batch.log, batch.history.backfill)
         result["revision"] = issue["revision"]
     result["changed"] = True
     return result
