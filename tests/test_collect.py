@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from dawn_papers import _feeds as feeds, _public as net, collect
+from dawn_papers import _feeds as feeds, _public as net, _updates as updates, collect, evidence
 
 
 NOW = datetime.fromisoformat("2026-06-12T08:00:00+08:00")
@@ -121,6 +121,100 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(cov["covered"], cov["requested"])
         with self.assertRaises(ValueError):
             list(feeds.xml(b"<!DOCTYPE feed><feed/>", "arXiv"))
+
+
+class ChangelogTests(unittest.TestCase):
+    def setUp(self):
+        cache = patch.dict(updates._CACHE, clear=True)
+        cache.start()
+        self.addCleanup(cache.stop)
+
+    def test_google_logs_use_real_dated_sections_and_reuse_original(self):
+        md = b"""# Release notes
+No date for this prediction.
+## June 10, 2026 {#06-10-2026}
+* **Example launch**: The new model is available on the free tier.
+## May 10, 2026 {#05-10-2026}
+* Earlier change."""
+        feed = next(x for x in collect._sources([]) if x.url == updates.GEMINI)
+        with patch.object(net, "get", return_value=md) as get:
+            rows, report = collect._read(feed, NOW, {}, False, lambda: False)
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual(len(rows), 1)
+            row = dict(rows[0], event_id="g", excerpt="untrusted", original_title="wrong")
+            refs, _ = evidence.verify(row, None, cancelled=lambda: False)
+            self.assertEqual(row["event_at"], "2026-06-10T00:00:00+00:00")
+            self.assertEqual(row["date_precision"], "day")
+            self.assertEqual(row["phase"], "更新公告")
+            self.assertIn("free tier", refs[0]["excerpt"])
+            self.assertTrue(refs[0]["url"].endswith("#06-10-2026"))
+            self.assertEqual(evidence.verify(dict(row, external_id="fake"), None, cancelled=lambda: False),
+                             ([], {}))
+            get.assert_called_once()
+        with patch.object(net, "get", return_value=b"<h1>Updated today</h1>"):
+            with self.assertRaises(ValueError):
+                updates.read(updates.CHATGPT, lambda: False)
+
+    def test_openai_logs_keep_only_dated_updates_and_skip_cli_mirror(self):
+        xml = b"""<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
+        <item><link>https://developers.openai.com/codex/changelog/#github-release-123</link></item>
+        <item><title>New support</title><link>https://developers.openai.com/codex/changelog/#codex-new</link>
+        <pubDate>Wed, 10 Jun 2026 00:00:00 GMT</pubDate>
+        <content:encoded>Additional plugin support in the new desktop app.</content:encoded></item>
+        </channel></rss>"""
+        chat = (b"<h1>Unknown</h1><h2>Not dated</h2>Ignore."
+                b"<h1>June 10, 2026</h1><h2>New price</h2><p>Only for eligible accounts.</p>")
+        api = b"### June, 2026\n#### Jun 10\nFeature: model X is available for select users."
+        for url, response in ((updates.CODEX, xml), (updates.CHATGPT, chat), (updates.OPENAI, api)):
+            with patch.object(net, "get", return_value=response):
+                row, = updates.read(url, lambda: False)
+            self.assertEqual(row["published_at"], "2026-06-10T00:00:00+00:00")
+            self.assertEqual(row["verification"], "pending")
+            self.assertEqual(row["publisher"], "OpenAI")
+
+    def test_reset_index_is_only_a_lead(self):
+        html = (b'<time id="archive-time-1900000000000000001" datetime="2025-03-13T01:44:34Z"></time>'
+                b'<blockquote cite="https://x.com/_mohansolo/status/1900000000000000001">'
+                b'<p>Everyone received all quota</p></blockquote>')
+        row, = feeds.antigravity_leads(html)
+        row["event_id"] = "q"
+        self.assertIsNone(row["event_at"])
+        with patch.object(net, "get", side_effect=TimeoutError):
+            self.assertEqual(evidence.verify(row, None, cancelled=lambda: False), ([], {}))
+        self.assertEqual(row["verification"], "pending")
+        self.assertNotIn("phase", row)
+        article = (b'<article id="rel-ide-2.0" data-release-time="1798070400000">'
+                   b'New settings available for all users.</article>')
+        with patch.object(net, "get", return_value=article):
+            version, = updates.read(updates.ANTIGRAVITY, lambda: False)
+        self.assertEqual(version["version"], "2.0")
+        self.assertEqual(version["source_id"], "产品更新日志")
+
+    def test_targeted_plugin_search_matches_public_repo_without_backdating(self):
+        hn = {"hits": [{"url": "https://github.com/Test/demo/", "title": "Example skill",
+                        "created_at": "2026-06-08T01:00:00Z"}]}
+        with patch.object(net, "get", return_value=json.dumps(hn).encode()):
+            results, coverage = fetch(["agent skills"])
+        self.assertEqual(len(coverage), 5)
+        item, = results
+        self.assertEqual(item["source_id"], "GitHub")
+        self.assertIsNone(item["published_at"])
+        self.assertIsNone(item["event_at"])
+        self.assertIn("Hacker News", item["discovered_via"][0])
+        repo, = feeds.projects(b'{"items":[{"id":42,"full_name":"test/Demo","description":"skill"}]}')
+        repo["discovered_via"] = ["GitHub"]
+        self.assertEqual(repo["external_id"], item["external_id"])
+        merged, = collect._merge([repo, item])
+        self.assertEqual(merged["repository_id"], "42")
+        self.assertEqual(len(merged["discovered_via"]), 2)
+
+    def test_deadline_does_not_advance_any_channel(self):
+        with patch.object(collect, "monotonic", side_effect=[0] + [66] * 100), patch.object(net, "get") as get:
+            rows, coverage = fetch()
+        get.assert_not_called()
+        self.assertFalse(rows)
+        self.assertTrue(coverage)
+        self.assertTrue(all(c["status"] == "failed" and not c["covered"] for c in coverage))
 
 
 class PublicTests(unittest.TestCase):
