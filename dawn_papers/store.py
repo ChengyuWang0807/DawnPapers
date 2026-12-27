@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import stat
+import struct
 import tempfile
 from uuid import uuid4
 
@@ -88,7 +90,7 @@ def open_library(directory, *, writable=False):
     path = directory / DATABASE
     _check_file(path)
     # 预览不回放日志，也不生成辅助文件。带有未完成事务的库需先恢复。
-    if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+    if any(os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")):
         raise ValueError("资料库忙或需要恢复。")
     mode = "?mode=rw" if writable else "?mode=ro&immutable=1"
     with closing(sqlite3.connect(path.as_uri() + mode, uri=True)) as db, db:
@@ -101,6 +103,140 @@ def open_library(directory, *, writable=False):
 def inspect_library(directory):
     with open_library(directory) as (_, library):
         return library
+
+
+def _plain_directory(path):
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise ValueError("校验目录必须是规范的绝对路径。")
+    for part in (path, *path.parents):
+        info = part.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError("目录不能含链接或重解析点。")
+
+
+@contextmanager
+def _stable_reader(path):
+    """Windows 仅读共享。已有写句柄时拒绝；复制结束前禁止新增写句柄或替换文件。"""
+    if os.name != "nt":
+        raise ValueError("此平台暂不支持排除并发写入的副本校验。")
+    import _winapi
+    import msvcrt
+
+    info = _check_file(path)
+    # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT
+    handle = _winapi.CreateFile(str(path), 0x80000000, 1, 0, 3, 0x00200000, 0)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise ValueError("资料库文件已变化。")
+        yield stream
+        if not os.path.samestat(info, _check_file(path)):
+            raise ValueError("资料库文件已变化。")
+
+
+def _check_journal(main, journal):
+    """只接受独立回滚日志的完整页段。拒绝超级日志引用和不支持的格式。"""
+    header = main.read(100)
+    page_size = int.from_bytes(header[16:18], "big")
+    if page_size == 1:
+        page_size = 65536
+    if (header[:16] != b"SQLite format 3\0" or header[18:20] != b"\x01\x01"
+            or int.from_bytes(header[68:72], "big") != APP_ID
+            or int.from_bytes(header[60:64], "big") != SCHEMA_VERSION):
+        raise ValueError("不是可校验的朝闻道回滚日志模式库。")
+    magic = b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"
+    size = journal.seek(0, os.SEEK_END)
+    if size <= 512:
+        raise ValueError("日志过短。")
+    journal.seek(-8, os.SEEK_END)
+    if journal.read(8) == magic:
+        raise ValueError("日志可能涉及其他数据库。")
+    offset = 0
+    first = None
+    seen = set()
+    database_size = os.fstat(main.fileno()).st_size
+    while offset < size:
+        journal.seek(offset)
+        block = journal.read(28)
+        if len(block) != 28:
+            raise ValueError("日志头被截断。")
+        tag, count, nonce, pages, sector, width = struct.unpack(">8s5I", block)
+        if (width != page_size or width < 512 or width & (width - 1)
+                or not 512 <= sector <= 65536 or sector & (sector - 1)
+                or not pages or pages * width > database_size or database_size % width
+                or first and first != (pages, sector)):
+            raise ValueError("日志与数据库页格式不符。")
+        # SQLite 刷盘前可能留下最后一段尚未同步的全零标记，不把它算作已同步页。
+        tail = offset > 0 and tag == bytes(8) and count == 0
+        if tail:
+            count, rest = divmod(size - offset - sector, width + 8)
+            if rest or count < 0:
+                raise ValueError("日志尾段不完整。")
+        elif tag != magic or not 0 < count <= pages:
+            raise ValueError("日志头无效或不受支持。")
+        first = pages, sector
+        if journal.read(sector - 28) != bytes(sector - 28):
+            raise ValueError("日志头填充异常。")
+        for _ in range(count):
+            page = journal.read(width + 8)
+            number = int.from_bytes(page[:4], "big")
+            # SQLite 从页尾倒数第 200 字节开始，每 200 字节采样一次。
+            checksum = (nonce + sum(page[4:-4][-200::-200])) & 0xffffffff
+            if (len(page) != width + 8 or not 1 <= number <= pages or number in seen
+                    or checksum != int.from_bytes(page[-4:], "big")):
+                raise ValueError("日志页不完整或校验不符。")
+            seen.add(number)
+        offset = (journal.tell() + sector - 1) // sector * sector
+        padding = min(size, offset) - journal.tell()
+        if journal.read(padding) != bytes(padding):
+            raise ValueError("日志段填充异常。")
+    main.seek(0)
+    journal.seek(0)
+
+
+@contextmanager
+def _verified_copy(directory, library_id, parent):
+    """只读源文件。调用方须持有写锁，复核当前关联后再发布已校验的目录。"""
+    _plain_directory(directory)
+    _plain_directory(parent)
+    if parent.is_relative_to(directory):
+        raise ValueError("请在原资料库外保存校验副本。")
+    path = directory / DATABASE
+    sidecars = [directory / (DATABASE + ext) for ext in ("-wal", "-shm")]
+    with tempfile.TemporaryDirectory(dir=parent) as scratch:
+        with _stable_reader(path) as main, _stable_reader(directory / (DATABASE + "-journal")) as journal:
+            if any(os.path.lexists(p) for p in sidecars):
+                raise ValueError("不支持 WAL 或共享内存文件。")
+            _check_journal(main, journal)
+            # 先在无日志的隔离副本读取原库身份，不在原库创建 SQLite 连接。
+            work = Path(scratch)
+            copy = work / DATABASE
+            with copy.open("xb") as output:
+                shutil.copyfileobj(main, output)
+            if inspect_library(work).library_id != library_id:
+                raise LibraryMismatch("当前库编号不符。")
+            staged = work / "verified"
+            staged.mkdir()
+            shutil.copyfile(copy, staged / "database.raw")
+            with (staged / "journal.raw").open("xb") as output:
+                shutil.copyfileobj(journal, output)
+            shutil.copyfile(staged / "journal.raw", work / (DATABASE + "-journal"))
+            with closing(sqlite3.connect(copy.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                if (db.execute("PRAGMA journal_mode").fetchone() != ("delete",)
+                        or _read(db).library_id != library_id
+                        or db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+                        or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
+                    raise ValueError("回滚副本未通过校验。")
+            if (work / (DATABASE + "-journal")).exists() or any(os.path.lexists(p) for p in sidecars):
+                raise ValueError("不能确认隔离回滚已完成。")
+            copy.rename(staged / "checked.sqlite3")
+        yield staged
 
 
 def publish(temp, target):

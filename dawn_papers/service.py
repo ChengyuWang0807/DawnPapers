@@ -102,6 +102,7 @@ class Preview:
 class SetupService:
     def __init__(self, config_dir, picker, opener=None, *, official=False):
         self.official = official
+        self._config_source = Path(config_dir).absolute()
         self.config_dir = Path(config_dir).resolve()
         self.picker = picker
         self.opener = opener
@@ -166,8 +167,39 @@ class SetupService:
                 state, _ = self._current()
                 return state
             except (SetupError, *STORAGE_ERRORS):
+                message = ERRORS["unavailable"][1]
+                if self.official:
+                    try:
+                        location = self._location()
+                        if location and os.path.lexists(Path(location["path"]) / (store.DATABASE + "-journal")):
+                            message = "资料库可能正在写入或上次写入中断。请稍后刷新，若仍不可用请保留数据库和日志，先校验副本。"
+                    except (SetupError, *STORAGE_ERRORS):
+                        pass
                 return {"state": "unavailable", "library_epoch": self.epoch,
-                        "message": ERRORS["unavailable"][1]}
+                        "message": message}
+
+    def verify_recovery(self, epoch, output_parent):
+        """显式校验当前正式库的隔离副本。返回核对目录，不改变关联，不供目录预览调用。"""
+        if not self.official or not _valid_id(epoch):
+            raise SetupError("unavailable")
+        with self.lock:
+            try:
+                store._plain_directory(self._config_source)
+                store._check_file(self.config_dir / "location.json")
+                lock = self.config_dir / "write.lock"
+                if os.path.lexists(lock):
+                    store._check_file(lock)
+                with store.write_lock(self.config_dir):
+                    location = self._active_location(epoch)
+                    parent = Path(output_parent)
+                    if parent.is_relative_to(self.config_dir) or parent.is_relative_to(ROOT):
+                        raise SetupError("invalid_input")
+                    with store._verified_copy(Path(location["path"]), location["library_id"], parent) as staged:
+                        if self._active_location(epoch) != location:
+                            raise SetupError("stale_library")
+                        return staged.rename(parent / ("dawn-verify-" + _id()))
+            except STORAGE_ERRORS as exc:
+                raise SetupError("unavailable", "副本校验未通过。请保留原库和全部日志，检查占用、文件状态与关联。") from exc
 
     @contextmanager
     def automatic_stage(self, expected, *, notification=False):
