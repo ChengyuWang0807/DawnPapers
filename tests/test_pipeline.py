@@ -155,6 +155,18 @@ class PipelineTests(TempLibrary):
         self.assertEqual([c["phase"] for c in directory["leads"]], ["原文待核"])
         self.assertEqual(len(list(self.folder.rglob("*.pdf"))), 10)
 
+    def test_pending_product_leads_use_newest_index_dates_before_truncation(self):
+        candidates = [artifacts.identify(dict(row, source_id="X", listed_day=f"2026-06-{n:02d}"))
+                      for n, row in enumerate(batch(27, "线索", "product", "brief"), 1)]
+        with store.open_library(self.folder, writable=True) as (db, _):
+            publication.remember(db, self.day, candidates, [])
+        info = self.service.read(catalog.sources, self.day, self.epoch, allow_empty=True)
+        self.assertEqual(len(info["leads"]), 24)
+        self.assertEqual(info["leads"][0]["listed_day"], "2026-06-27")
+        self.assertEqual(info["leads"][-1]["listed_day"], "2026-06-04")
+        self.assertEqual(info["leads"][0]["phase"], "原文待核")
+        self.assertEqual(info["leads"][0]["product"], "示例助手")
+
     def test_check_updates_does_not_reset_append_or_fill_again(self):
         self.generate(batch(18))
         self.append()

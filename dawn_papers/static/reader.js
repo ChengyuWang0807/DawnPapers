@@ -748,12 +748,17 @@ export async function openReader(days, topics, request, epoch, settings, prepare
         content.append(list);
       }
       if (data.leads?.length) {
-        content.append(node("h3", "", "未核实线索 · 未入刊"));
+        const leads = node("details", "catalog-leads");
+        leads.append(node("summary", "", "未核实线索 · 未入刊 " + data.leads.length + " 条"),
+          node("p", "muted", "仅列最近的候选。日期和标题来自索引或公告，不能据此判断账号额度。"));
         for (const item of data.leads) {
-          const line = node("p", "", [item.source_id, item.phase].filter(Boolean).join(" · ") + "　");
-          line.append(original(item) ? link(item.title + " ↗", original(item)) : item.title);
-          content.append(line);
+          const meta = [item.listed_day || "日期待核", item.product, item.source_id, item.phase];
+          const line = node("p", "source-row");
+          line.append(node("span", "muted", meta.filter(Boolean).join(" · ")), node("br"),
+            original(item) ? link(item.title + " ↗", original(item)) : item.title);
+          leads.append(line);
         }
+        content.append(leads);
       }
     });
   };

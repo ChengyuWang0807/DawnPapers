@@ -73,9 +73,14 @@ def reset_scope(term):
 def reset_match(row, scope):
     product = (row.get("product") or "").casefold()
     text = " ".join((row.get("original_title", ""), row.get("excerpt", "")))
-    if row.get("source_id") == updates.SOURCE and not re.search(
-            r"额度|配额|限额|用量|quota|usage|rate limits?|credits?|allowance", text, re.I):
-        return False
+    if row.get("source_id") == updates.SOURCE:
+        # 更新日志常顺带介绍去哪里看余量或重置时间。只有同一句的实际额度消息才相关。
+        text = re.sub(r"\breset (?:times?|dates?|timers?|reminders?|schedule|button|settings?)\b"
+                      r"|重置(?:时间|日期|倒计时|提醒|按钮|设置)", "", text, flags=re.I)
+        if not any(_RESET.search(line) and re.search(
+                r"额度|配额|限额|用量|quota|usage|rate limits?|credits?|allowance", line, re.I)
+                for line in re.split(r"[.!?。！？；;\n]", text)):
+            return False
     return (row.get("material") == "product" and bool(product) and bool(_RESET.search(text))
             and ("*" in scope or any(p in product for p in scope)))
 

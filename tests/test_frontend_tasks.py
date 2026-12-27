@@ -402,6 +402,21 @@ class TaskTests(unittest.TestCase):
                  $("task-retry").hidden && $("append").disabled,"等待时可直接追加并跟踪新任务");
         """, WAITING)
 
+    def test_model_usage_is_collapsed_and_attempts_include_waits(self):
+        self.run_reader("""
+          $("task-recent").click();
+          const details = find("#task-info details");
+          assert(!details.open && details.textContent.includes("模型用量") &&
+            details.textContent.includes("输入 4,123 · 输出 245 tokens") &&
+            details.textContent.includes("2 次尝试，含等待 8 分 25 秒") &&
+            !details.textContent.includes("3,998"), "输入不叠加缓存，标明累计时间含等待");
+          assert($("task-count").textContent.includes("本次重试用时 25 秒"),"本次与累计分开");
+        """, """
+          taskReplies.push({...state,job:{...done,attempt:2,started_at:day+"T00:01:00+08:00",
+            attempt_started_at:day+"T00:09:00+08:00",updated_at:day+"T00:09:25+08:00",
+            usage:{input_tokens:4123,output_tokens:245,cached_input_tokens:3998}}});
+        """)
+
     def test_previous_success_stays_in_footer_and_library_is_clear(self):
         self.run_reader("""
           const panel = $("task"), recent = $("task-recent");
@@ -496,11 +511,15 @@ class TaskTests(unittest.TestCase):
               return {channel:"榜单",status:"partial",requested:[t("00"),t("50")],
                 covered:[t("15"),t("50")],gaps:[[t("00"),t("15")]]};
             }),
-            leads:[{source_id:"X",phase:"未确认",title:"<img src=x>",url:"https://example.org/"}]};
+            leads:[{source_id:"X",phase:"未确认",title:"<img src=x>",listed_day:"2026-12-21",
+              product:"Codex",url:"https://example.org/"}]};
           responses.push(info); $("directory").click(); await settle();
           assert(last().path==="/sources?epoch=e1&day="+day && $("catalog").open &&
                  $("catalog").textContent.includes("发现渠道 榜单") && $("catalog").textContent.includes("未核实") &&
                  !find("#catalog img,#catalog a[href^=javascript]"),"目录与线索安全显示");
+          const leads = find("#catalog .catalog-leads");
+          assert(!leads.open && leads.textContent.includes("2026-12-21 · Codex") &&
+                 leads.textContent.includes("不能据此判断账号额度"), "未核实线索折叠且注明索引日期");
           const ranges=document.querySelectorAll("#catalog .credits p");
           assert($("catalog").textContent.includes("本期最近一次查询截止 2026/12/26 12:50") &&
                  $("catalog").textContent.includes("覆盖范围和缺口"),"查询截止不代表完整覆盖");

@@ -104,7 +104,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     $("task-count").textContent = counts.join(" · ");
     const gap = job?.target - job?.saved;
     const detail = [job?.message, job?.reason, ...(job?.warnings ?? [])];
-    if (stopped && job.retryable === false) detail.unshift("资料库已切换，旧任务无法重试。请在当前库发起新任务。");
+    if (stopped && job.retryable === false) detail.unshift("资料库、设置或日期已变化，或已有更新的任务。旧任务无法重试。");
     if (job?.status === "done" && !job.saved && !job.briefs && !detail.some(Boolean)) {
       detail.push("本次没有新增内容。");
     }
@@ -117,6 +117,23 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (next) detail.unshift("自动重试 " + timeLabel(next) + "（北京时间）");
     if (needsClear) detail.push("当前筛选隐藏了新增内容。");
     $("task-info").textContent = [...new Set(detail.filter(Boolean))].join("\n");
+    if (!active() && job) {
+      const input = job.usage?.input_tokens, output = job.usage?.output_tokens;
+      const tokens = [];
+      if (Number.isSafeInteger(input) && input >= 0) tokens.push("输入 " + input.toLocaleString("zh-CN"));
+      if (Number.isSafeInteger(output) && output >= 0) tokens.push("输出 " + output.toLocaleString("zh-CN"));
+      if (tokens.length) {
+        const info = document.createElement("details"), label = document.createElement("summary");
+        label.textContent = "模型用量";
+        const elapsed = Math.floor((Date.parse(job.updated_at) - Date.parse(job.started_at)) / 1000);
+        const total = job.attempt > 1 && elapsed >= 0
+          ? "共 " + job.attempt + " 次尝试，含等待 " + Math.floor(elapsed / 60) + " 分 " + elapsed % 60 + " 秒。\n" : "";
+        info.open = usageOpen;
+        info.ontoggle = () => { if (info.isConnected) usageOpen = info.open; };
+        info.append(label, total + tokens.join(" · ") + " tokens\n只计已返回的用量，实际消耗以账号为准。");
+        $("task-info").append(info);
+      }
+    }
     if (job?.coverage?.length) {
       const list = document.createElement("details");
       const label = document.createElement("summary");
@@ -141,7 +158,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     }
   }
 
-  let expanded = false;
+  let expanded = false, usageOpen = false;
   function disable() {
     expired = true;
     sequence++;
@@ -179,7 +196,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     // 任务对象换了就立即更新小窗，正文同步完成前不让旧按钮操作新任务。
     if (!busy && job && (result?.job_id !== job.job_id || result?.status !== job.status)) switching = true;
     if (result?.job_id !== job?.job_id) {
-      expanded = needsClear = dismissed = false;
+      expanded = usageOpen = needsClear = dismissed = false;
       compact = !busy && !["running","retry_wait","failed"].includes(result?.status);
     }
     job = result;

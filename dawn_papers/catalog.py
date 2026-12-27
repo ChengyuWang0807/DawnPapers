@@ -35,6 +35,14 @@ def storage(db, directory, key):
                 **{name + "_bytes": _bytes(directory / name) for name in ("files", "reports", "work")})
 
 
+def _lead_date(item):
+    for key in ("listed_at", "listed_day", "event_at", "published_at", "updated_at"):
+        stamp = item.get(key)
+        if isinstance(stamp, str) and reading._valid_day(stamp[:10]):
+            return stamp[:10]
+    return ""
+
+
 def sources(db, directory, day):
     from . import jobs, publication
 
@@ -74,11 +82,14 @@ def sources(db, directory, day):
         if row.get("requested"):
             record["checked_at"] = max(record["checked_at"] or "", row["requested"][1])
 
-    for item in publication.pool(db, day):
-        if (item.get("kind") == "brief" and item.get("verification") == "pending"
-                and offline_evidence.web_url(item["url"]) and len(leads) < 24):
-            leads.append(dict(title=item.get("original_title") or item.get("product") or "待核实线索",
-                              url=item["url"], source_id=item["source_id"], phase="原文待核"))
+    pending = [item for item in publication.pool(db, day)
+               if item.get("kind") == "brief" and item.get("verification") == "pending"
+               and offline_evidence.export_url(item["url"])]
+    # 公告索引有时从旧到新排列。日期只用于排序线索，不能冒充额度生效日。
+    for item in sorted(pending, key=_lead_date, reverse=True)[:24]:
+        leads.append(dict(title=item.get("original_title") or item.get("product") or "待核实线索",
+                          url=item["url"], source_id=item["source_id"], phase="原文待核",
+                          listed_day=_lead_date(item), product=item.get("product") or ""))
     for record in entries.values():
         for key in ("channels", "publishers"):
             record[key] = sorted(record[key])

@@ -131,6 +131,16 @@ class LookupTests(unittest.TestCase):
             dict(material="product", source_id="产品更新日志", product="ChatGPT",
                  original_title="Reset the editor layout"), ("*",)))
 
+    def test_product_usage_instructions_are_not_reset_announcements(self):
+        row = dict(material="product", source_id="产品更新日志", product="ChatGPT")
+        scope = ("chatgpt",)
+        for text in ("View your remaining allowance and reset times in Settings → Usage.",
+                     "Monitor your usage. Reset the editor layout.",
+                     "可在这里查看额度和重置时间。"):
+            self.assertFalse(lookup.collect.reset_match(dict(row, excerpt=text), scope))
+        self.assertTrue(lookup.collect.reset_match(
+            dict(row, excerpt="Reset times are shown in Settings. We just reset everyone's usage."), scope))
+
     def test_product_lead_is_not_a_paper_or_confirmed_reset(self):
         key = "1900000000000000001"
         row = dict(source_id="X", external_id=key, publisher="thsottiaux", material="product",
