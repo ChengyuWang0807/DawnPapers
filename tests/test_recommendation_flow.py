@@ -89,3 +89,30 @@ class RecommendationFlowTests(TempLibrary):
         self.assertEqual(self.fetch.call_count, 1)
         self.assertEqual(self.verify.call_count, 1)
         self.assertEqual(len(self.service.issue(self.day, self.epoch)["cards"]), 1)
+
+    def test_append_never_passes_raw_private_topic_to_public_endpoints(self):
+        raw = "我的内部项目偏好 Agent"
+        try:
+            self.manager.submit(self.request("more", "append"), topic=raw, batch=1, wait=True)
+        except service.SetupError as exc:
+            self.assertEqual(exc.code, "invalid_input")
+        public_terms = [term for call in self.fetch.call_args_list
+                        for term in pipeline.collect._terms(call.kwargs["queries"])]
+        self.assertNotIn(raw, public_terms)
+
+    def test_full_primary_does_not_send_alternates_for_writing(self):
+        self.fetch.return_value = (batch(3), [report()])
+        self.model.side_effect = self.with_alternates
+        job = self.generate()
+        self.assertEqual(job["saved"], 1)
+        self.assertEqual(len(self.prompts()[-1]["candidates"]), 1)
+
+    def test_invalid_selection_is_rejected_but_reported_tokens_are_counted(self):
+        self.fetch.return_value = (batch(1), [report()])
+        self.model.side_effect = None
+        usage = {"input_tokens": 80, "output_tokens": 7}
+        self.model.return_value = (dict(outcome="selected", selected=[
+            dict(event_id="outside", reason="候选外编号")], alternates=[], queries=[]), usage)
+        job = self.generate()
+        self.assertEqual((job["status"], job["saved"]), ("failed", 0))
+        self.assertEqual(job["usage"], usage)
