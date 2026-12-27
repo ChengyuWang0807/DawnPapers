@@ -307,6 +307,8 @@ class VerifyTests(unittest.TestCase):
             ("We’ve just reset Codex usage limits.", "兑现"),
             ("Your quota has been reset.", "兑现"),
             ("We just reset usage limits. Expect another reset tomorrow.", "兑现及预告"),
+            ("We just reset usage limits. Another reset is expected tomorrow.", "兑现及预告"),
+            ("We just reset usage limits, and the next reset is expected tomorrow.", "兑现及预告"),
             ("Plus reset got a bit stuck, but done now. Tomorrow there is another one.", "兑现及预告"),
             ("We just reset usage limits, and another reset will land tomorrow.", "兑现及预告"),
             ("We have issued one banked reset credit for Plus users.", "已发券"),

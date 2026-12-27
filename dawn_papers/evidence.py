@@ -217,7 +217,7 @@ def _reset_phase(text, author):
     done = planned = issuing = underway = False
     # 保留 “Plus reset was delayed, but done now” 的主语；独立的下一动作分开判断。
     clauses = re.split(r"[.!;]+|(?:,\s*|\s+(?:and|but)\s+)(?=(?:and )?(?:we\b|will\b|"
-                       r"another\b|tomorrow\b|expect\b|next one\b|(?:the |next )?(?:quota |usage )?reset\b))", text)
+                       r"another\b|tomorrow\b|expect\b|(?:the )?(?:next one\b|(?:next )?(?:quota |usage )?reset\b)))", text)
     for clause in clauses:
         clause = clause.strip()
         if not clause or re.search(
@@ -229,7 +229,7 @@ def _reset_phase(text, author):
         if _RECURRING.search(clause):
             continue
         future = re.search(r"(?:'ll|\bwill|tomorrow|going to|next week|expect|scheduled|lands?|landing)\b", clause)
-        if done and future and re.search(r"\b(?:(?:another|next) one|do so again)\b", clause):
+        if done and future and re.search(r"\b(?:(?:another|next) (?:one|reset)|do so again)\b", clause):
             planned = True
             continue
         if not re.search(r"\breset(?:ting|s)?\b", clause):
