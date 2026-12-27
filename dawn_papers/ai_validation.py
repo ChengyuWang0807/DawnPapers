@@ -101,15 +101,31 @@ def evidence(item):
     return result
 
 
+# 同一单位可直译，不做量纲或数量换算。先识别长单位，避免把毫秒识别为秒。
+_UNITS = {
+    "毫秒": "ms millisecond milliseconds", "秒": "s sec secs second seconds",
+    "分钟": "min mins minute minutes", "小时": "h hr hrs hour hours", "天": "day days",
+    "周": "week weeks", "个月": "month months", "年": "year years",
+    "%": "percent", "倍": "x × times", "token": "token tokens", "bit": "bit bits",
+    "token/s": "token/s tokens/s",
+    "请求": "request requests", "积分": "credit credits",
+}
+_TRANSLATE = {name: unit for unit, names in _UNITS.items() for name in names.split()}
 _NUMBER = re.compile(
-    r"(?<!\d)(?:(?<![\w.])[+−-])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?"
-    r"(?:\s*(?:%|‰|个百分点|万亿|万|亿|倍|毫秒|秒|分钟|小时|天|(?:[kmgt]i?b|ms|fps|[kmgt]?hz|[kmbt]|tokens?|bits?|x)(?![a-z0-9])))?", re.I
+    r"(?<!\d)(?P<number>(?:(?<![\w.])[+−-])?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?)"
+    r"(?:\s*(?P<unit>%|‰|个百分点|万亿|万|亿|" + "|".join(k for k in _UNITS if not k.isascii()) +
+    r"|(?:[kmgt]i?b(?:/s)?|fps|[kmgt]?hz|[kmbt]|million|billion|" +
+    "|".join(sorted(_TRANSLATE, key=len, reverse=True)) + r")(?![a-z0-9/])))?", re.I
 )
 
 
 def _numbers(value):
     normalized = unicodedata.normalize("NFKC", value).replace("−", "-")
-    return {re.sub(r"[\s,]", "", match[0]).lower() for match in _NUMBER.finditer(normalized)}
+    numbers = set()
+    for match in _NUMBER.finditer(normalized):
+        unit = (match["unit"] or "").lower()
+        numbers.add((match["number"].replace(",", "").lower(), _TRANSLATE.get(unit, unit)))
+    return numbers
 
 
 def _claims(claims, card, excerpts):
@@ -134,6 +150,29 @@ def _claims(claims, card, excerpts):
         require(_numbers(card[field]) <= set().union(*(_numbers(excerpts[k]) for k in card["evidence_ids"])))
 
 
+_DONE = re.compile(r"已(?:经)?(?:成功|再次|全部|正式)?(?:完成|恢复|重置|发放|兑现|生效)")
+_CONFIRMED = re.compile(r"(?i)\b(?:just|already|have|has|been|[’\x27]ve)\s+(?:reset|restored|refreshed)\b"
+                        r"|\b(?:reset|refresh) (?:is )?(?:done|complete|completed)\b")
+_ZONE = re.compile(r"北京时间|美东时间|美西时间|太平洋时间|(?<![A-Za-z])(?:UTC|GMT|PDT|PST|EST|EDT|CST)"
+                   r"(?:[+-]\d+(?::\d+)?)?(?![A-Za-z])", re.I)
+
+
+def _announcement(card, item, body, source):
+    preview = item.get("phase") == "预告"
+    if preview:
+        require(re.search(r"预告|计划|预计|将于|即将", card["summary"] + card["title"]))
+    require(not re.search(r"今天|今日|明天|明日|昨天|昨日|今晚", body))
+    require(set(_ZONE.findall(body.upper())) <= set(_ZONE.findall(source.upper())))
+    # 同帖可能同时确认当次结果和预告下一次。只允许有原文依据、明确指向当次的完成表述。
+    confirmed = _DONE.search(source) or _CONFIRMED.search(source)
+    require(not re.search(r"(?:下次|下一[轮次]|次日|后续)[^。；;！？\n]{0,20}[，,]\s*" + _DONE.pattern, body))
+    for clause in re.split(r"[，,。；;！？\n]", body):
+        if _DONE.search(clause):
+            require(not re.search(r"下次|下一[轮次]|次日|后续", clause))
+            if preview:
+                require(confirmed and re.search(r"本次|此次|这次|本轮|上一轮|上次|此前", clause))
+
+
 def validate_card(raw, item, context, excerpts):
     require(isinstance(raw, dict) and raw.keys() <= _CARD["properties"].keys())
     require(raw.get("event_ids") == [item["event_id"]])
@@ -149,9 +188,8 @@ def validate_card(raw, item, context, excerpts):
     body = "\n".join(card[k] for k in _FIELDS)
     require(not re.search(r"已(?:经)?(?:成功)?到账|(?:你的?|您的?|个人|所有用户|账户|账号|你的额度)"
                           r".{0,12}已(?:经)?(?:恢复|重置|发放|收到|领取)", body))
-    if item.get("phase") == "预告":
-        require(re.search(r"预告|计划|预计|将于|即将", card["summary"] + card["title"]))
-        require(not re.search(r"已(?:经)?(?:完成|恢复|重置|发放|兑现|生效)", body))
+    if item.get("kind") == "brief" or item.get("material") == "product" or item.get("phase") == "预告":
+        _announcement(card, item, body, "\n".join(excerpts[k] for k in refs))
     card["direction"] = direction(raw.get("direction", item.get("direction")), item, context)
     if "tags" in raw:
         card["tags"] = [text(t, 48) for t in unique(raw["tags"], 8)]
