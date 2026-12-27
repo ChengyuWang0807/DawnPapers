@@ -79,6 +79,27 @@ class PipelineTests(TempLibrary):
         return self.manager.submit(self.request(name, "append", self.issue()["revision"]),
                                    topic=topic, batch=count, wait=True)
 
+    def test_selection_window_reserves_variety_without_a_per_category_minimum(self):
+        briefs = [dict(work_id=f"b{n}", direction="AI 产品", kind="brief", material="product")
+                  for n in range(10)]
+        models = [dict(work_id=f"m{n}", direction="模型架构", kind="regular", material="model")
+                  for n in range(24)]
+        papers = [dict(work_id=f"p{n}", direction=d, kind="regular", material="paper")
+                  for n, d in enumerate(("模型训练", "模型推理", "Agent", "具身智能"))]
+        rows = pipeline._shortlist(briefs + models + models + papers, 20)
+        self.assertEqual(len({r["work_id"] for r in rows}), 20)
+        self.assertEqual([r for r in rows if r["material"] == "paper"], papers)
+        self.assertEqual([r for r in rows if r["kind"] == "brief"], briefs[:4])
+        self.assertEqual(pipeline._shortlist(briefs, 20), briefs)
+        self.assertEqual(pipeline._shortlist(models, 20), models[:20])
+
+    def test_older_reset_preview_does_not_return_after_a_later_post(self):
+        notice = dict(batch(1, "旧消息", "product", "brief")[0], source_id="X",
+                      event_at="2026-07-10T15:00:00+00:00", phase="预告")
+        self.assertFalse(pipeline._eligible(notice, self.clock))
+        self.assertTrue(pipeline._eligible(dict(notice, phase="已发券"), self.clock))
+        self.assertTrue(pipeline._eligible(dict(notice, event_at="2026-07-11T23:30:00+00:00"), self.clock))
+
     def test_no_regular_cap_append_twice_without_rescan(self):
         self.assertEqual(self.generate(batch(40))["saved"], 10)
         first_ids = [c["card_id"] for c in self.issue()["cards"]]
@@ -148,6 +169,8 @@ class PipelineTests(TempLibrary):
         result = self.generate(batch(22))
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["saved"], 0)
+        self.assertTrue(any("找不到 Codex CLI" in w for w in result["warnings"]))
+        self.assertNotIn("登录", result["reason"])
         self.assertFalse(self.manager.bootstrap()["issue_days"])
         self.assertFalse((self.folder / "reports").exists())
 
@@ -246,6 +269,7 @@ class PipelineTests(TempLibrary):
                                      batch=1, wait=True)
         self.assertEqual(result["saved"], 1)
         self.assertEqual(self.issue()["cards"][0]["source_id"], "arXiv")
+        self.assertTrue(self.fetcher.call_args.kwargs["paper_only"])
         self.assertEqual(self.fetcher.call_args.kwargs["queries"],
                          ["检索增强生成", "retrieval augmented generation"])
 

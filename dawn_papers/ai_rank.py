@@ -225,7 +225,9 @@ def rank(candidates, context):
         affinity = sum(weight * len(keys & interest) / max(1, len(keys)) for keys, weight in signals)
         heat = item.get("heat")
         popularity = min(1, math.log1p(heat) / 12) if isinstance(heat, (int, float)) and heat > 0 else 0
-        age = _age(day, item.get("event_at") or item.get("published_at"))
+        # 订阅更新时间只用于筛选阶段判断新鲜度，不充当正式发布时间。
+        stamp = item.get("event_at") or item.get("published_at") or item.get("updated_at") or item.get("listed_at")
+        age = _age(day, stamp)
         score = max(-2, min(2, affinity)) + popularity + 1 / (1 + age)
         if any(_matches(term, text, labels) for term in prefs["like"]):
             score += 5

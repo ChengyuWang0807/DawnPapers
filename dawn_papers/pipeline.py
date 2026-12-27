@@ -24,19 +24,23 @@ def _record(task, result):
 
 def _shortlist(rows, count):
     """限制同作品反复占位，给论文、工程、模型和产品消息都留下进入精排的机会。"""
-    selected, others = [], []
-    kinds, works = set(), set()
+    first, rest, excess = [], [], []
+    works, pairs = set(), set()
+    briefs = 0
     for row in rows:
         if row["work_id"] in works:
             continue
         works.add(row["work_id"])
-        key = row["material"]
-        if key in kinds:
-            others.append(row)
-        else:
-            kinds.add(key)
-            selected.append(row)
-    return (selected + others)[:count]
+        if row.get("kind") == "brief":
+            briefs += 1
+            # 短讯只可刊三条，多留一条做比较。普通素材不足时仍可比较其余公告。
+            if briefs > 4:
+                excess.append(row)
+                continue
+        pair = row["material"], row.get("direction")
+        (rest if pair in pairs else first).append(row)
+        pairs.add(pair)
+    return (first + rest + excess)[:count]
 
 
 def _queries(context):
@@ -68,6 +72,9 @@ def _eligible(item, now, *, pending=False):
         if instant.tzinfo is None:
             instant = instant.replace(tzinfo=now.tzinfo)
         age = now - instant
+        # 限时预告只在发布后的首日推荐。旧原帖仍可回查，不据时间推断是否已兑现。
+        if item.get("source_id") == "X" and item.get("phase") in ("预告", "进行中", "兑现及预告"):
+            return timedelta(0) <= age <= timedelta(hours=24)
         return timedelta(0) <= age <= timedelta(days=30)
     except (ValueError, TypeError):
         return False
@@ -120,6 +127,7 @@ class Editor:
                 from .lookup import _queries as public_queries, local_phrases
                 terms, paper_only = public_queries(task.job["topic"])
                 terms = local_phrases(terms)
+            self.paper_only = paper_only
             if paper_only:
                 self.pool = [row for row in self.pool if row["material"] == "paper"]
             self.cursors = snap["cursors"]
@@ -162,7 +170,8 @@ class Editor:
         task = self.task
         task.update(stage="补搜公开来源" if queries else "采集公开来源", message="")
         batch, coverage = collect.fetch(now=task.clock(), cursors=self.cursors,
-                                        queries=queries, progress=task.progress, cancelled=task.cancelled)
+                                        queries=queries, progress=task.progress, cancelled=task.cancelled,
+                                        paper_only=bool(queries and self.paper_only))
         if not queries and not task.cancelled():
             extra, more = self._backfill(coverage)
             batch = collect._merge(batch + extra) if extra else batch
@@ -406,7 +415,7 @@ class Editor:
             task.update(first_new_card_id=None)
         outages = [r for r in task.job["coverage"] if r["status"] == "failed"]
         if self.model_failed and (task.remaining or not self.touched):
-            return "failed", "模型未完成筛选或写作，已保留核实过的资料。请检查 Codex 登录后重试。"
+            return "failed", "已保留核实过的资料，重试只补本次缺额。"
         if task.remaining and (outages or self.failed_checks):
             return "failed", "部分来源或原文暂不可用，可重试补齐本次缺额。"
         if task.remaining:
