@@ -75,11 +75,18 @@ async def _body(request):
         raise SetupError("invalid_input") from exc
 
 
-def create_app(config_dir=None, picker=None):
+def _epoch(request):
+    values = request.query_params.getlist("epoch")
+    if len(values) != 1 or not values[0].strip():
+        raise SetupError("invalid_input")
+    return values[0]
+
+
+def create_app(config_dir=None, picker=None, opener=None):
     """测试显式传入独立配置目录与无参选择器，取消返回 None 或空字符串。"""
     if config_dir is None:
         config_dir = Path(os.environ["LOCALAPPDATA"]) / "DawnPapers"
-    service = SetupService(config_dir, choose_directory if picker is None else picker)
+    service = SetupService(config_dir, choose_directory if picker is None else picker, opener)
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
     @app.middleware("http")
@@ -102,12 +109,12 @@ def create_app(config_dir=None, picker=None):
         return JSONResponse(service.bootstrap(), headers={"X-Session-Token": service.token})
 
     @app.get("/issues/{day:path}")
-    def issue(day: str):
-        return JSONResponse(service.read(reading.read_issue, day))
+    def issue(day: str, request: Request):
+        return JSONResponse(service.read(reading.read_issue, day, _epoch(request)))
 
     @app.api_route("/assets/{asset_id:path}", methods=["GET", "HEAD"])
     def asset(asset_id: str, request: Request):
-        stream, media_type, size = service.read(reading.read_asset, asset_id)
+        stream, media_type, size = service.read(reading.read_asset, asset_id, _epoch(request))
         headers = {"Content-Length": str(size)}
         if request.method == "HEAD":
             stream.close()
@@ -122,6 +129,9 @@ def create_app(config_dir=None, picker=None):
             if action == "pick":
                 result = await run_in_threadpool(service.pick, body)
                 return Response(status_code=204) if result is None else result
+            if action == "open":
+                await run_in_threadpool(service.open_folder, body)
+                return Response(status_code=204)
             return await run_in_threadpool(service.write, action, body)
         except STORAGE_ERRORS as exc:
             raise SetupError("unavailable", "资料库或本机配置不可用，请检查后重试。") from exc
@@ -133,6 +143,10 @@ def create_app(config_dir=None, picker=None):
     @app.post("/setup/confirm")
     async def confirm(request: Request):
         return await execute("confirm", request)
+
+    @app.post("/setup/open")
+    async def open_folder(request: Request):
+        return await execute("open", request)
 
     @app.patch("/settings")
     async def settings(request: Request):
