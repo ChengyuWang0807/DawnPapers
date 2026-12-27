@@ -39,6 +39,17 @@ def _queries(topic):
     return terms, paper_only
 
 
+def local_phrases(terms) -> list[str]:
+    """保留原主题在首位，补全仅供本地匹配的同义词和连字符变体。"""
+    if not terms:
+        return []
+    phrases = [*terms, *collect.ALIASES.get(terms[0], ())]
+    if terms[0] in _ALIASES:
+        phrases.append(_ALIASES[terms[0]])
+    variants = [p.replace(" ", "-") for p in phrases if " " in p]
+    return list(dict.fromkeys(phrases + variants))
+
+
 def _origin(row):
     url = row.get("url")
     if not _public.trusted(url):
@@ -178,9 +189,8 @@ def search(topic, *, now, count=5, progress=lambda m: None, cancelled=lambda: Fa
         candidates.sort(key=timestamp, reverse=True)
         return {"items": [] if cancelled() else candidates[:count], "coverage": coverage}
     # 一次本地粗排覆盖所有限定词，避免某个别名先填满名额。
-    phrases = list(dict.fromkeys([*terms, *collect.ALIASES.get(terms[0], ())]))
-    aliases = phrases[1:] + [p.replace(" ", "-") for p in phrases if " " in p]
-    context = dict(topic=terms[0], topic_aliases=aliases, directions=[], day=now.date().isoformat())
+    phrases = local_phrases(terms)
+    context = dict(topic=phrases[0], topic_aliases=phrases[1:], directions=[], day=now.date().isoformat())
     ranked = ai.rank(candidates, context)
 
     def relevance(item):

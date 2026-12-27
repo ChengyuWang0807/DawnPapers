@@ -38,3 +38,16 @@ class TopicTests(unittest.TestCase):
         self.assertFalse(ai.rank([row], ctx))
         ctx.update(research_preference="")
         self.assertFalse(ai.rank([candidate("other", "Robot", excerpt="")], ctx))
+
+    def test_third_alias_and_hyphenated_title_respect_local_exclusions(self):
+        terms, _ = lookup._queries("搜广推论文")
+        phrases = lookup.local_phrases(terms)
+        ctx = context(topic=phrases[0], topic_aliases=phrases[1:], directions=[])
+        rows = [candidate("a", "Neural ad ranking", excerpt=""),
+                candidate("b", "Improved Ad-Ranking", excerpt=""),
+                candidate("c", "Recommender Systems", excerpt=""),
+                candidate("d", "Other topic", excerpt="")]
+        self.assertEqual({c["event_id"] for c in ai.rank(rows, ctx)}, {"a", "b", "c"})
+        only = ai.rank(rows, dict(ctx, research_preference="不看 ad ranking"))
+        self.assertEqual([c["event_id"] for c in only], ["c"])
+        self.assertFalse(ai.rank(rows, dict(ctx, research_preference="不看搜广推")))

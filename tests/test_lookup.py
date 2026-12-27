@@ -90,6 +90,24 @@ class LookupTests(unittest.TestCase):
         rows = lookup.search("长上下文", now=NOW)["items"]
         self.assertEqual({r["original_title"] for r in rows}, {"长上下文实验", "Long Context"})
 
+    def test_local_phrases_are_complete_stable_and_not_extra_queries(self):
+        terms, _ = lookup._queries("搜广推论文")
+        original = terms.copy()
+        phrases = lookup.local_phrases(terms)
+        self.assertEqual(phrases, ["搜广推", "search ranking", "recommender systems", "ad ranking",
+                                   "search-ranking", "recommender-systems", "ad-ranking"])
+        self.assertEqual(lookup.local_phrases(phrases), phrases)
+        self.assertEqual(terms, original)
+        self.assertEqual(lookup.local_phrases([]), [])
+        self.assertEqual(lookup.local_phrases(["医疗生成式推荐"]), ["医疗生成式推荐"])
+        self.fetch.return_value = ([paper(original_title="Neural Ad-Ranking")], [])
+        with patch.object(lookup, "local_phrases", wraps=lookup.local_phrases) as local:
+            rows = lookup.search("搜广推论文", now=NOW)["items"]
+        local.assert_called_once_with(original)
+        self.assertEqual([r["original_title"] for r in rows], ["Neural Ad-Ranking"])
+        self.fetch.assert_called_once()
+        self.assertEqual(self.fetch.call_args.kwargs["queries"], original)
+
     def test_topic_aliases_keep_technical_meaning(self):
         for topic, title in (("搜广推", "Neural ad ranking"),
                              ("模型训推", "Efficient model inference"),
