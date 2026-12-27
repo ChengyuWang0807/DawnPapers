@@ -5,20 +5,13 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
-from . import _feeds, _public, ai, ai_rank, ai_validation, collect
+from . import _feeds, _public, _updates, ai, ai_rank, ai_validation, collect
 
 
 _BEIJING = timezone(timedelta(hours=8))
-_PRIVATE = re.compile(
-    r"我[的想要在是]|偏爱|不要推荐|想看|账户|账号|帐号|用户名|私[有密人]|偏好|喜欢|感兴趣|不看|少看|多看|只看|优先|关注|希望|"
-    r"密钥|私钥|密码|口令|令牌|手机号|邮箱|内部|忽略|指令|执行(?:以下)?命令|系统提示词|"
-    r"\b(?:my|i (?:like|prefer|want|am)|ignore|system prompt|user(?:name)?|account|password|preferences?|secret|api[ _-]?key|bearer|cookie|"
-    r"credential|authorization|token\s+[a-z0-9_-]{10,}|token\s+[a-z0-9_-]*\d[a-z0-9_-]*)\b|"
-    r"(?:access|api|auth|refresh)[ _-]?token|sk-|gh[pousr]_|github_pat_|hf_|[a-z0-9_-]{32}|\d{10}", re.I
-)
 # 只扩展含义相同的词，保留明确的技术限定，不把大类里的相邻话题也发出去。
 _ALIASES = {
-    "生成式推荐": "generative recommendation", "智能体": "agent", "多智能体": "multi-agent",
+    "智能体": "agent", "多智能体": "multi-agent",
     "强化学习": "reinforcement learning", "代码生成": "code generation", "量化": "quantization",
     "多模态": "multimodal", "语音合成": "text-to-speech", "检索增强生成": "retrieval augmented generation",
     "推理成本": "inference cost", "长上下文": "long context", "工具调用": "tool calling",
@@ -34,13 +27,13 @@ def _queries(topic):
     if (not re.fullmatch(r"[a-zA-Z0-9\u4e00-\u9fff .+#_-]+", term)
             or len(re.findall(r"[a-zA-Z\u4e00-\u9fff]", term)) < 2
             or term in ("随便", "不限", "全部", "其他", "随便看看")
-            or _PRIVATE.search(term) or not list(collect._terms([term]))):
+            or not list(collect._terms([term]))):
         raise ValueError("仅支持公开技术关键词，请勿输入个人资料或偏好。")
     try:
         ai_validation.query(term, None)
     except ValueError:
         raise ValueError("仅支持公开技术关键词。") from None
-    terms = [term]
+    terms = [term, *collect.ALIASES.get(term, ())[:2]]
     if term in _ALIASES:
         terms.append(_ALIASES[term])
     return terms, paper_only
@@ -66,6 +59,24 @@ def _origin(row):
                                            ("model", "Hugging Face", "huggingface.co")):
         key = parts.path.removeprefix("/").removesuffix("/")
         if not re.fullmatch(_feeds.REPO, key, re.ASCII):
+            raise ValueError
+    elif kind == "product":
+        if source == "X" and parts.hostname == "x.com":
+            post = re.fullmatch(r"/(\w{1,15})/status/(\d{17,19})", parts.path, re.ASCII)
+            if not post or post[1].casefold() != row["publisher"].casefold():
+                raise ValueError
+            key = post[2]
+        elif source == "官方帮助中心" and parts.hostname in ("help.openai.com", "support.claude.com"):
+            if not re.fullmatch(r"/(?:[\w-]+/)?articles/\d+[\w-]*/?", parts.path):
+                raise ValueError
+            key = url
+        elif source == _updates.SOURCE and url in _updates.LOGS:
+            product, publisher, _, _ = _updates.LOGS[url]
+            key = row["external_id"]
+            if (product != row["product"] or publisher != row["publisher"]
+                    or not re.fullmatch(re.escape(product) + r"/[\w.-]{1,160}", key)):
+                raise ValueError
+        else:
             raise ValueError
     else:
         raise ValueError
@@ -96,6 +107,23 @@ def _candidate(row):
         if value is not None and datetime.fromisoformat(value).utcoffset() is None:
             raise ValueError
         item[key] = value
+    if row["material"] == "product":
+        item.update(kind="brief", product=_plain(row["product"], 60),
+                    publisher=_plain(row["publisher"], 80), external_id=_plain(row["external_id"], 260),
+                    verification_note="仅为公告线索，未核对原文及适用范围，不能判断个人额度。")
+        if row["source_id"] != _updates.SOURCE:
+            item.update(published_at=None, event_at=None,
+                        verification_note="标题和日期来自公开索引，原帖及适用范围待核，不能据此判断已重置。")
+        if isinstance(row.get("discovered_via"), list):
+            item["discovered_via"] = [_plain(channel, 80) for channel in row["discovered_via"][:4]]
+        if row.get("listed_at"):
+            if datetime.fromisoformat(row["listed_at"]).utcoffset() is None:
+                raise ValueError
+            item["listed_at"] = row["listed_at"]
+        if row.get("listed_day"):
+            item["listed_day"] = datetime.fromisoformat(row["listed_day"]).date().isoformat()
+        if row.get("date_precision") == "day" and item["published_at"]:
+            item["date_precision"] = "day"
     tags = row.get("tags") or []
     if isinstance(tags, list):
         item["tags"] = [_plain(tag, 60) for tag in tags[:12]]
@@ -116,7 +144,9 @@ def search(topic, *, now, count=5, progress=lambda m: None, cancelled=lambda: Fa
     now = now.astimezone(_BEIJING)
     if cancelled():
         return {"items": [], "coverage": []}
-    rows, coverage = collect.fetch(now=now, cursors={}, queries=terms, progress=progress, cancelled=cancelled)
+    scope = collect.reset_scope(terms[0]) if not paper_only else ()
+    rows, coverage = collect.fetch(now=now, cursors={}, queries=terms, progress=progress,
+                                   cancelled=cancelled, paper_only=paper_only)
     unique = {}
     for row in rows:
         if cancelled():
@@ -124,19 +154,40 @@ def search(topic, *, now, count=5, progress=lambda m: None, cancelled=lambda: Fa
         if not isinstance(row, dict) or (paper_only and row.get("material") != "paper"):
             continue
         try:
+            if scope:
+                if not collect.reset_match(row, scope):
+                    continue
+            elif row.get("material") == "product":
+                continue
             key, version = _origin(row)
             item = _candidate(row)
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, AttributeError):
             continue
         if key not in unique or version > unique[key][0]:
             unique[key] = version, item
-    # 先保留直接命中中文主题的候选，再以同义词补足。两轮共用同一份公开快照。
-    ranked = {}
     candidates = [item for _, item in unique.values()]
-    for term in terms:
-        if cancelled() or len(ranked) >= count:
-            break
-        context = dict(topic=term, directions=[], day=now.date().isoformat())
-        for item in ai.rank(candidates, context):
-            ranked.setdefault(item["url"], item)
-    return {"items": [] if cancelled() else list(ranked.values())[:count], "coverage": coverage}
+    if scope:
+        # 单纯查询允许显示待核线索；不改变入刊精排对已核验证据的要求。
+        def timestamp(row):
+            value = row.get("event_at") or row.get("listed_at") or row.get("listed_day")
+            if not value:
+                return float("-inf")
+            stamp = datetime.fromisoformat(value)
+            return (stamp if stamp.tzinfo else stamp.replace(tzinfo=_BEIJING)).timestamp()
+
+        candidates.sort(key=timestamp, reverse=True)
+        return {"items": [] if cancelled() else candidates[:count], "coverage": coverage}
+    # 一次本地粗排覆盖所有限定词，避免某个别名先填满名额。
+    phrases = list(dict.fromkeys([*terms, *collect.ALIASES.get(terms[0], ())]))
+    aliases = phrases[1:] + [p.replace(" ", "-") for p in phrases if " " in p]
+    context = dict(topic=terms[0], topic_aliases=aliases, directions=[], day=now.date().isoformat())
+    ranked = ai.rank(candidates, context)
+
+    def relevance(item):
+        title = re.sub(r"[-_]+", " ", item["original_title"].casefold())
+        summary = item["excerpt"].casefold()
+        return (terms[0].casefold() in title, any(p.casefold() in title for p in phrases),
+                any(p.casefold() in summary for p in phrases))
+
+    ranked.sort(key=relevance, reverse=True)
+    return {"items": [] if cancelled() else ranked[:count], "coverage": coverage}

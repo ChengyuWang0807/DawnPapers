@@ -1,7 +1,7 @@
 """固定来源和临时主题检索。只交回公开元数据，按渠道报告实际覆盖。"""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
 import re
@@ -24,6 +24,7 @@ class Feed:
     snapshot: bool = False
     pages: tuple = ("",)
     limited: str = ""
+    reset_products: tuple = ()
 
 
 HF = "https://huggingface.co/api/"
@@ -32,19 +33,86 @@ GITHUB = "https://api.github.com/search/repositories?"
 HN = "https://hn.algolia.com/api/v1/search_by_date?"
 
 
+_PRIVATE = re.compile(
+    r"我[的想要在是]|偏爱|不要推荐|想看|账户|账号|帐号|用户名|私[有密人]|偏好|喜欢|感兴趣|不看|少看|多看|只看|优先|关注|希望|"
+    r"密钥|私钥|密码|口令|令牌|手机号|邮箱|内部|忽略|指令|执行(?:以下)?命令|系统提示词|"
+    r"\b(?:my|i (?:like|prefer|want|am)|ignore|system prompt|user(?:name)?|account|password|preferences?|secret|api[ _-]?key|bearer|cookie|"
+    r"credential|authorization|token\s+[a-z0-9_-]{10,}|token\s+[a-z0-9_-]*\d[a-z0-9_-]*)\b|"
+    r"(?:access|api|auth|refresh)[ _-]?token|sk-|gh[pousr]_|github_pat_|hf_|[a-z0-9_-]{32}|\d{10}", re.I
+)
+
+# 仅精确命中这些公开术语才扩展。检索和主流程补搜共用，不接收个人设置。
+ALIASES = {
+    "生成式推荐": ("generative recommendation", "generative recommender"),
+    "搜广推": ("search ranking", "recommender systems", "ad ranking"),
+    "模型训推": ("model training", "model inference"),
+    "模型训练模型": ("self training", "knowledge distillation"),
+    "上下文工程": ("context engineering",),
+    "智能体脚手架": ("agent harness",),
+}
+_RESET = re.compile(r"重置|额度刷新|配额刷新|\bresets?(?:ting)?\b", re.I)
+
+
+def reset_scope(term):
+    compact = re.sub(r"\s+", "", term.casefold())
+    match = re.fullmatch(r"(codex|chatgpt|openai|gemini|antigravity|claude|claudecode)?的?"
+                         r"(?:(?:用量|额度|配额|次数|usage|quota|limit)?(?:重置|reset)|"
+                         r"重置(?:额度|配额)|(?:额度|配额)刷新)", compact)
+    if not match:
+        return ()
+    product = match[1]
+    if product in ("gemini", "antigravity"):
+        return ("gemini", "antigravity")
+    if product in ("claude", "claudecode"):
+        return ("claude",)
+    if product == "openai":
+        return ("openai", "chatgpt", "codex")
+    return (product or "*",)
+
+
+def reset_match(row, scope):
+    product = (row.get("product") or "").casefold()
+    text = " ".join((row.get("original_title", ""), row.get("excerpt", "")))
+    if row.get("source_id") == updates.SOURCE and not re.search(
+            r"额度|配额|限额|用量|quota|usage|rate limits?|credits?|allowance", text, re.I):
+        return False
+    return (row.get("material") == "product" and bool(product) and bool(_RESET.search(text))
+            and ("*" in scope or any(p in product for p in scope)))
+
+
 def _terms(queries):
-    # 入口只接收拟好的公开检索词，不转发链接、路径、账户、密钥或原始偏好。
+    if not isinstance(queries, (list, tuple)):
+        return
     for raw in queries[:3]:
+        if not isinstance(raw, str) or not raw.isprintable():
+            continue
         text = net.clean(raw, 121)
         if (0 < len(text) <= 120 and re.fullmatch(r"[\w .+#-]+", text)
-                and not re.search(r"(?i)(?:password|secret|api[_-]?key|token=|sk-|ghp_|hf_|"
-                                  r"[a-z0-9_-]{32}|\d{10}|密钥|密码)", text)):
+                and not _PRIVATE.search(text)):
             yield text
 
 
 def _sources(queries):
     if queries:
-        for n, term in enumerate(dict.fromkeys(_terms(queries)), 1):
+        terms = []
+        products = set()
+        for term in _terms(queries):
+            if scope := reset_scope(term):
+                products.update(scope)
+            else:
+                terms.extend(ALIASES.get(term, (term,)))
+        if products:
+            # 固定的公告页和原帖索引只读取一次，具体产品和重置过滤留在本地。
+            for feed in _sources([]):
+                if feed.source not in ("X", updates.SOURCE):
+                    continue
+                if "*" not in products and feed.channel != "ResetNow":
+                    label = "codex" if feed.channel == "Tibo Radar" else feed.channel.casefold()
+                    if not any(p in label for p in products):
+                        continue
+                yield replace(feed, channel="定向 · " + feed.channel, snapshot=True,
+                              reset_products=tuple(sorted(products)))
+        for n, term in enumerate(list(dict.fromkeys(terms))[:3], 1):
             prefix = f"定向 {n} · "
             yield Feed(prefix + "HF Papers", "arXiv",
                        HF + "papers/search?" + urlencode({"q": term, "limit": 16}), feeds.hf_papers,
@@ -163,6 +231,8 @@ def _read(feed, now, cursors, targeted, stop, window=None):
                 entries = feed.parse(net.get(feed.url + date, stop))
             for row in entries:
                 net.check(stop)
+                if feed.reset_products and not reset_match(row, feed.reset_products):
+                    continue
                 dt = row.get("updated_at") or row.get("event_at") or row.get("published_at")
                 if feed.source in ("X", "Hacker News"):
                     dt = row.get("listed_at") or dt
@@ -176,7 +246,7 @@ def _read(feed, now, cursors, targeted, stop, window=None):
                            for k in ("listed_at", "published_at")):
                         continue
                     row["list_day"] = date
-                elif not targeted:
+                elif not targeted or feed.reset_products:
                     if dt:
                         at = datetime.fromisoformat(dt)
                         oldest = min(oldest, at) if oldest else at
@@ -253,11 +323,14 @@ def _merge(rows):
     return list(found.values())
 
 
-def fetch(*, now, cursors, queries, progress, cancelled):
+def fetch(*, now, cursors, queries, progress, cancelled, paper_only=False):
     """有主题只做定向检索。并发限四路，结果按来源配置顺序稳定合并。"""
     if now.tzinfo is None:
         raise ValueError("缺少时区")
-    return _scan(list(_sources(queries)), now, cursors, bool(queries), progress, cancelled, 4, 65)
+    sources = list(_sources(queries))
+    if queries and paper_only:
+        sources = [f for f in sources if f.source == "arXiv"]
+    return _scan(sources, now, cursors, bool(queries), progress, cancelled, 4, 18 if queries else 65)
 
 
 def _scan(sources, now, cursors, targeted, progress, cancelled, concurrency, budget):

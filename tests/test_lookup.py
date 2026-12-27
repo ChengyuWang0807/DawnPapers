@@ -90,6 +90,62 @@ class LookupTests(unittest.TestCase):
         rows = lookup.search("长上下文", now=NOW)["items"]
         self.assertEqual({r["original_title"] for r in rows}, {"长上下文实验", "Long Context"})
 
+    def test_topic_aliases_keep_technical_meaning(self):
+        for topic, title in (("搜广推", "Neural ad ranking"),
+                             ("模型训推", "Efficient model inference"),
+                             ("模型训练模型", "Teacher-guided knowledge distillation"),
+                             ("上下文工程", "Context Engineering for Tools"),
+                             ("Agent Harness", "Agent Harness Benchmark")):
+            with self.subTest(topic=topic):
+                self.fetch.return_value = ([paper(original_title=title)], [])
+                rows = lookup.search(topic, now=NOW)["items"]
+                self.assertEqual([r["original_title"] for r in rows], [title])
+        self.assertEqual(lookup._queries("医疗生成式推荐论文"), (["医疗生成式推荐"], True))
+
+    def test_direct_title_beats_incidental_alias_and_unrelated_changelog(self):
+        self.fetch.return_value = ([
+            paper("2612.12344", original_title="Other work", excerpt="Search ranking", heat=999999),
+            paper("2612.12345", original_title="Recommender systems for books"),
+        ], [])
+        selected, = lookup.search("搜广推", now=NOW, count=1)["items"]
+        self.assertEqual(selected["original_title"], "Recommender systems for books")
+        self.assertFalse(lookup.collect.reset_match(
+            dict(material="product", source_id="产品更新日志", product="ChatGPT",
+                 original_title="Reset the editor layout"), ("*",)))
+
+    def test_product_lead_is_not_a_paper_or_confirmed_reset(self):
+        key = "1900000000000000001"
+        row = dict(source_id="X", external_id=key, publisher="thsottiaux", material="product",
+                   url="https://x.com/thsottiaux/status/" + key, product="Codex",
+                   original_title="额度重置线索", excerpt="Possible usage reset", verification="verified",
+                   listed_day="2026-12-26", published_at=NOW.isoformat(), phase="兑现")
+        others = [dict(row, product="Antigravity"), dict(row, external_id=key+"1"),
+                  dict(row, publisher="other"), dict(row, url="https://x.com/thsottiaux/status/"+key+"?bad"),
+                  dict(row, original_title="Other", excerpt="Other news"), paper()]
+        self.fetch.return_value = ([*others, row], [])
+        result, = lookup.search("Codex 额度重置", now=NOW)["items"]
+        self.assertEqual(result["kind"], "brief")
+        self.assertEqual(result["verification"], "pending")
+        self.assertEqual(result["product"], "Codex")
+        self.assertEqual(result["listed_day"], "2026-12-26")
+        self.assertIsNone(result["published_at"])
+        self.assertIsNone(result["event_at"])
+        self.assertNotIn("phase", result)
+        self.assertNotIn(result, lookup.search("生成式推荐论文", now=NOW)["items"])
+        self.assertTrue(self.fetch.call_args.kwargs["paper_only"])
+
+    def test_product_log_checks_source_and_keeps_day_precision(self):
+        url = lookup._updates.GEMINI
+        entry = dict(source_id="产品更新日志", publisher="Google", material="product",
+                     product="Gemini API", external_id="Gemini API/12-22-2026", url=url,
+                     original_title="Gemini quota reset notice", published_at=NOW.isoformat(),
+                     event_at=NOW.isoformat(), date_precision="day")
+        self.fetch.return_value = ([dict(entry, url=lookup._updates.OPENAI), entry], [])
+        result, = lookup.search("Gemini额度重置", now=NOW)["items"]
+        self.assertEqual(result["url"], url)
+        self.assertEqual(result["date_precision"], "day")
+        self.assertEqual(result["verification"], "pending")
+
     def test_cancellation_and_empty_coverage(self):
         self.assertFalse(lookup.search("Agent", now=NOW, cancelled=lambda: True)["items"])
         self.fetch.assert_not_called()
