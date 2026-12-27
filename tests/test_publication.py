@@ -1,12 +1,13 @@
 """独立临时库、合成来源与附件。生产读写入口均由调用方持有事务。"""
 
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
-from dawn_papers import feedback, offline, publication as pub, reading, store
+from dawn_papers import artifacts, feedback, library, offline, publication as pub, reading, store
 
 
 DAY = "2026-12-27"
@@ -148,21 +149,94 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.read()["issue"]["coverage"], [scan(0, 2)])
 
     def test_draft_assets_private_and_revalidated_before_promotion(self):
-        self.write([self.paper("a")], draft=True)
+        self.write([self.paper("a"), self.paper("b"), self.paper("good"),
+                    entry("news", phase="预告")], draft=True)
         (self.root / "a.pdf").write_bytes(b"damaged")
-        with self.assertRaises(ValueError), store.open_library(self.root, writable=True) as (db, _):
-            pub.promote(db, self.root, DAY)
-        with store.open_library(self.root) as (db, _):
-            self.assertEqual(pub.draft_count(db, DAY), 1)
-            self.assertFalse(feedback._has_table(db, "assets"))
-        self.paper("a")
+        (self.root / "b.png").unlink()
         with store.open_library(self.root, writable=True) as (db, _):
-            self.assertTrue(pub.promote(db, self.root, DAY)["changed"])
+            self.assertFalse(feedback._has_table(db, "assets"))
+            self.assertEqual(pub.promote(db, self.root, DAY, limit=1),
+                             dict(saved=1, briefs=1, first_new_card_id="c-good", revision=1,
+                                  changed=True, skipped=2))
+            self.assertFalse(pub.has_draft(db, DAY))
+            self.assertNotIn("skipped", pub.promote(db, self.root, DAY))
+        self.assertEqual((self.root / "a.pdf").read_bytes(), b"damaged")
+        self.assertFalse((self.root / "b.png").exists())
+        self.assertTrue((self.root / "b.pdf").exists())
+        self.assertEqual(set(self.read()["used"]), {"good", "news"})
         with store.open_library(self.root) as (db, lib):
-            stream, mime, _ = reading.read_asset(db, self.root, "pdf-a")
+            self.assertEqual(dict(db.execute("SELECT * FROM assets")),
+                             {"pdf-good": "good.pdf", "img-good": "good.png"})
+            stream, mime, _ = reading.read_asset(db, self.root, "pdf-good")
             stream.close()
             self.assertEqual(mime, "application/pdf")
             self.assertEqual(offline.export_issues(db, self.root, lib.issue_days)["warnings"], [])
+
+    def test_all_damaged_drafts_allow_search_and_regeneration(self):
+        self.write([entry("old")])
+        history = self.read()["issue"]
+        with store.open_library(self.root, writable=True) as (db, lib):
+            state = feedback.update_feedback(db, "c-old", {"favorite": True}, {"favorite": 0}, "mark")
+        item = self.paper("bad")
+        path = self.root / "bad.pdf"
+        digest = sha256(path.read_bytes()).hexdigest()[:16]
+        path = path.rename(self.root / f"paper-demo-v1-{digest}.pdf")
+        item["assets"]["pdf-bad"] = path.name
+        cached = dict(candidate("bad"), material="paper", evidence=item["evidence"],
+                      verification="verified", assets=item["assets"], written=item["card"])
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, NEXT, [cached], [])
+        self.write([item], [scan(0, 3)], day=NEXT, draft=True)
+        path.write_bytes(b"%PDF-1.7\nchanged")
+        with store.open_library(self.root, writable=True) as (db, _):
+            self.assertEqual(pub.promote(db, self.root, NEXT), dict(saved=0, briefs=0, revision=0,
+                             first_new_card_id=None, changed=False, skipped=1))
+        with store.open_library(self.root) as (db, current):
+            self.assertEqual(current, lib)
+            self.assertFalse(pub.has_draft(db, NEXT))
+            row, = pub.pool(db, NEXT)
+            self.assertFalse(artifacts.reusable(self.root, row))
+            self.assertNotIn("written", row)
+            self.assertEqual(row["evidence"], cached["evidence"])
+            self.assertEqual(library.search(db, self.root, {"view": "favorite"})["items"][0]["feedback"], state)
+            self.assertIsNone(reading.read_issue(db, self.root, NEXT))
+        self.assertEqual(self.read()["issue"], history)
+        self.assertEqual(path.read_bytes(), b"%PDF-1.7\nchanged")
+        self.assertEqual(self.write([self.paper("bad")], day=NEXT)["saved"], 1)
+
+    def test_draft_cleanup_failure_rolls_back_partial_promotion(self):
+        item = self.paper("bad")
+        cached = dict(candidate("bad"), material="paper", evidence=item["evidence"],
+                      verification="verified", assets=item["assets"], written=item["card"])
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, DAY, [cached], [])
+        self.write([item, entry("ok")], draft=True)
+        (self.root / "bad.pdf").unlink()
+        with self.assertRaises(sqlite3.IntegrityError), store.open_library(self.root, writable=True) as (db, _):
+            db.execute("""CREATE TEMP TRIGGER stop BEFORE DELETE ON publication_drafts
+                       BEGIN SELECT RAISE(ABORT,'模拟草稿清理失败'); END""")
+            pub.promote(db, self.root, DAY)
+        self.assertIsNone(self.read()["issue"])
+        with store.open_library(self.root, writable=True) as (db, _):
+            self.assertEqual(pub.draft_count(db, DAY), 2)
+            self.assertEqual(pub.pool(db, DAY), [cached])
+            result = pub.promote(db, self.root, DAY)
+            self.assertEqual((result["saved"], result["skipped"]), (1, 1))
+
+    def test_all_skipped_do_not_change_existing_issue_or_newer_candidate(self):
+        self.write([entry("old")], [scan(0, 1)])
+        old = self.read()["issue"]
+        item = self.paper("bad")
+        self.write([item], [scan(0, 3)], draft=True)
+        (self.root / "bad.png").unlink()
+        replacement = dict(candidate("bad"), material="paper", evidence=item["evidence"],
+                           verification="verified", assets=item["assets"] | {"img-bad": "replacement.png"})
+        with store.open_library(self.root, writable=True) as (db, _):
+            pub.remember(db, DAY, [replacement], [])
+            result = pub.promote(db, self.root, DAY)
+            self.assertEqual((result["changed"], result["revision"], result["skipped"]), (False, 1, 1))
+            self.assertEqual(pub.pool(db, DAY), [replacement])
+        self.assertEqual(self.read()["issue"], old)
 
     def test_follow_up_and_corrections_preserve_history(self):
         first = entry("a", "work")

@@ -1,14 +1,17 @@
 """正式日报和隐藏草稿。调用方负责资料库身份、写事务、任务归属及附件归档。"""
 
+from collections import ChainMap
 from copy import deepcopy
 from datetime import datetime, timezone
+from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 import re
 
 from . import feedback, library, offline_evidence, reading, store
 from .publication_cache import candidates_for, check_day, check_public, coverage_rows, cursors, dumps
-from .publication_cache import remember
+from .publication_cache import invalidate_draft_assets, remember
 
 
 __all__ = ["snapshot", "pool", "remember", "forget_pending", "publish", "promote",
@@ -281,19 +284,28 @@ def _validate(entry, day):
             raise ValueError("正文证据标注不能唯一定位。")
 
 
-def _attachments(directory, assets, registered, refs, versions):
+def _attachments(directory, assets, registered, refs, versions, *, promoting):
     for key, relative in assets.items():
         if key in registered and registered[key] != relative:
             raise ValueError("不能更改既有附件的路径。")
-        path, _ = reading._asset_path(directory, relative)
+        path, info = reading._asset_path(directory, relative)
         magic = b"%PDF-" if path.suffix.lower() == ".pdf" else b"\x89PNG\r\n\x1a\n"
         with path.open("rb") as stream:
-            if stream.read(len(magic)) != magic:
+            if not os.path.samestat(info, os.fstat(stream.fileno())) or stream.read(len(magic)) != magic:
                 raise ValueError("附件格式无效。")
+            # 正式归档名携带内容摘要。跨夜转正时复核，兼容没有摘要的旧路径。
+            digest = re.fullmatch(r"(?:paper-.+|evidence)-([0-9a-f]{16})", path.stem)
+            if promoting and digest:
+                stream.seek(0)
+                if file_digest(stream, "sha256").hexdigest()[:16] != digest[1]:
+                    raise ValueError("草稿附件内容已变化。")
+    # 一条草稿的所有证据均通过后才登记版本，避免跳过的条目影响后一条。
+    checked = ChainMap({}, versions)
     for ref in refs:
         pdf = assets.get(ref.get("asset_id"))
-        if pdf and offline_evidence._version_conflicts(ref, ref["url"], pdf, versions):
+        if pdf and offline_evidence._version_conflicts(ref, ref["url"], pdf, checked):
             raise ValueError("证据版本与原文不符。")
+    versions.update(checked.maps[0])
 
 
 def _merge_brief(old, card, evidence, refs):
@@ -364,7 +376,7 @@ class _Batch:
         self.origin = "append" if append else "initial"
         self.result = _result(self.issue["revision"])
 
-    def add(self, directory, entry, limit):
+    def add(self, directory, entry, limit, *, promoting=False):
         card = entry["card"]
         key, work = card["card_id"], entry["work_id"]
         events = card["event_ids"]
@@ -413,7 +425,15 @@ class _Batch:
         if card.get("follow_up_to") and card["follow_up_to"] not in history.cards:
             raise ValueError("后续进展引用了未知卡片。")
 
-        _attachments(directory, entry["assets"], self.registered, entry["evidence"], history.versions)
+        try:
+            _attachments(directory, entry["assets"], self.registered, entry["evidence"],
+                         history.versions, promoting=promoting)
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            if not promoting:
+                raise
+            invalidate_draft_assets(history.db, self.issue["day"], events, entry["assets"])
+            self.result["skipped"] = self.result.get("skipped", 0) + 1
+            return False
         self.assets.update(entry["assets"])
         self.registered.update(entry["assets"])
         for ref in entry["evidence"]:
@@ -440,6 +460,10 @@ class _Batch:
 
 def publish(db, directory: Path, day, entries, coverage, *, append=False, draft=False, limit=10):
     """先在内存校验合并，再在调用方事务中同时登记附件、正文和登刊记录。"""
+    return _publish(db, directory, day, entries, coverage, append=append, draft=draft, limit=limit)
+
+
+def _publish(db, directory, day, entries, coverage, *, append=False, draft=False, limit, promoting=False):
     if type(limit) is not int or limit < 0 or not isinstance(entries, list):
         raise ValueError("本次数量或条目无效。")
     batch = _Batch(db, day, append)
@@ -459,13 +483,13 @@ def publish(db, directory: Path, day, entries, coverage, *, append=False, draft=
             _validate(entry, day)
             if draft and entry["card"]["direction"] not in enabled:
                 continue
-            if batch.add(directory, deepcopy(entry), limit) and draft:
+            if batch.add(directory, deepcopy(entry), limit, promoting=promoting) and draft:
                 pending["entries"].append(entry)
         except (KeyError, AttributeError, TypeError, IndexError) as exc:
             raise ValueError("卡片或证据字段不完整。") from exc
 
     result = batch.result
-    if len(batch.log) == before and (not issue["cards"] or combined == old_coverage):
+    if len(batch.log) == before and (not issue["cards"] or combined == old_coverage or result.get("skipped")):
         return result
     if draft:
         if not pending["entries"]:
@@ -486,10 +510,11 @@ def publish(db, directory: Path, day, entries, coverage, *, append=False, draft=
 
 
 def promote(db, directory, day, *, limit=10):
+    """仅附件失效时跳过对应草稿并返回 skipped 正整数。未刊条目不占名额。"""
     pending = _draft(db, day)
     if not pending["entries"]:
         issue = reading.read_issue(db, directory, day) if feedback._has_table(db, "issues") else None
         return _result(issue["revision"] if issue else 0)
-    result = publish(db, directory, day, pending["entries"], pending["coverage"], limit=limit)
+    result = _publish(db, directory, day, pending["entries"], pending["coverage"], limit=limit, promoting=True)
     db.execute("DELETE FROM publication_drafts WHERE day=?", (day,))
     return result

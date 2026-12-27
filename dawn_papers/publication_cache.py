@@ -183,6 +183,18 @@ def remember(db, day, candidates, coverage, *, targeted=False):
         db.executemany("INSERT INTO publication_scans VALUES (?, ?, ?)", scans)
 
 
+def invalidate_draft_assets(db, day, events, assets):
+    """保留已核验原文。仅撤下同日同事件的失效附件和写稿，重试时重新核验。"""
+    if not feedback._has_table(db, "publication_candidates"):
+        return
+    for event in events:
+        row = db.execute("SELECT body FROM publication_candidates WHERE day=? AND event_id=?",
+                         (day, event)).fetchone()
+        if row and json.loads(row[0]).get("assets") == assets:
+            db.execute("""UPDATE publication_candidates SET body=json_remove(body,'$.assets','$.written')
+                          WHERE day=? AND event_id=?""", (day, event))
+
+
 def candidates_for(db, day):
     if feedback._has_table(db, "publication_candidates"):
         yield from db.execute("""SELECT event_id, body FROM publication_candidates
