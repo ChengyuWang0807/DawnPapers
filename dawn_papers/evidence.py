@@ -134,7 +134,7 @@ def _paper(candidate, folder, prefix, cancelled):
         files[name] = png
         assets[preview] = name
         refs.append(dict(evidence_id=f"ev-{prefix}-{len(refs)+1}", event_id=candidate["event_id"],
-                         source_id="arXiv", version=version, url=url, excerpt=text,
+                         source_id="arXiv", version=version, url=url, excerpt=net.excerpt(text),
                          asset_id="pdf-" + prefix, preview_id=preview, page=page))
     if not refs:
         raise ValueError("没有可核对的物理页")
@@ -221,13 +221,16 @@ def _web(candidate, cancelled):
                 or not re.fullmatch(r"[\w.+-]+", tag)):
             raise ValueError("版本链接不匹配")
         html = net.get(url, cancelled).decode()
-        page = net.Text(html, lambda t, a: "markdown-body" in (a.get("class") or "").split())
-        match = re.search(r'released this\s*<relative-time[^>]*datetime="([^"]+)"', html)
-        if not match or tag not in page.meta.get("og:title", ""):
-            raise ValueError("未确认发布页或仅有标签")
-        dt = feeds.stamp(match[1])
+        page, dt = feeds.release_details(html)
+        canonical = page.meta.get("og:url", "").removeprefix("https://github.com")
+        matches = canonical == path if canonical else re.search(
+            r"(?<![\w.-])" + re.escape(tag) + r"(?![\w.-])", page.meta.get("og:title", ""))
+        if not matches:
+            raise ValueError("版本页不匹配")
         changes.update(event_at=dt, published_at=dt)
-        text = page.text()
+        text = feeds.release_text(page.text(), tag)
+        if not text:
+            raise ValueError("缺少实质变更")
         if re.search(r"(?i)(?:^|[._-]|\d)(?:alpha|beta|rc|preview)(?:[.-]?\d*)\b", tag):
             changes["tags"] = ["预发布"]
             text = "预发布版本 " + tag + "。 " + text
@@ -325,6 +328,9 @@ def verify(candidate, folder, *, cancelled):
             return refs, assets
         url, text, changes = _web(candidate, cancelled)
         net.check(cancelled)
+        text = net.excerpt(text)
+        if "original_title" in changes:
+            changes["original_title"] = net.excerpt(changes["original_title"])
         ref = dict(evidence_id=f"ev-{prefix}-1", event_id=event, source_id=candidate["source_id"],
                    url=url, excerpt=text)
         if candidate.get("version"):

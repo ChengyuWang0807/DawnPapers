@@ -9,6 +9,8 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zlib
 
+from .offline_evidence import public_text
+
 
 HOSTS = frozenset({
     "antigravityreset.org", "aistudio.google.com", "developers.openai.com", "learn.chatgpt.com",
@@ -111,6 +113,12 @@ def get(url, cancelled, *, limit=4_000_000, timeout=14):
 
 def clean(value, limit=1800):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def excerpt(value):
+    """公开示例也可能含本地路径，入库前采用与离线证据相同的省略规则。"""
+    value = public_text(value)
+    return "“" + value + "”" if value.startswith(("/", "\\")) else value
 
 
 class Text(HTMLParser):
