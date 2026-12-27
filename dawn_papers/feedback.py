@@ -1,0 +1,74 @@
+"""当前库的逐字段反馈历史。事务、库身份和操作重放由调用方管理。"""
+
+from datetime import datetime, timezone
+import json
+
+from . import store
+
+
+def empty_feedback(card_id):
+    return {"card_id": card_id, "favorite": False, "interest": None,
+            "field_revisions": {"favorite": 0, "interest": 0}}
+
+
+def _has_table(db, name):
+    return db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
+
+
+def read_feedback(db, card_ids):
+    """仅返回有变更记录的卡片，包括已经撤销的记录。"""
+    ids = list(card_ids)
+    if not ids or not _has_table(db, "feedback_changes"):
+        return {}
+    # SQLite 在单个 MAX 下取该行的其他列。复合主键保证每个字段的最大修订唯一。
+    rows = db.execute("""
+        SELECT card_id, field, value, MAX(revision)
+        FROM feedback_changes
+        WHERE card_id IN (SELECT value FROM json_each(?))
+        GROUP BY card_id, field
+    """, (json.dumps(ids),))
+    result = {}
+    for key, field, value, revision in rows:
+        state = result.setdefault(key, empty_feedback(key))
+        state[field] = bool(value) if field == "favorite" else value
+        state["field_revisions"][field] = revision
+    return result
+
+
+def update_feedback(db, card_id, changes, expected, operation_id):
+    """在调用方的写事务内校验卡片和全部目标字段的修订号，再追加实际变化。"""
+    if not _has_table(db, "issues") or not db.execute("""
+        SELECT 1 FROM issues, json_each(issues.body, '$.cards') AS card
+        WHERE json_extract(card.value, '$.card_id') = ? LIMIT 1
+    """, (card_id,)).fetchone():
+        raise KeyError(card_id)
+
+    state = read_feedback(db, [card_id]).get(card_id, empty_feedback(card_id))
+    revisions = state["field_revisions"]
+    if any(revisions[field] != expected[field] for field in changes):
+        raise store.FieldConflict
+
+    changed = [field for field in changes if changes[field] != state[field]]
+    if not changed:
+        return state
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS feedback_changes (
+            card_id TEXT NOT NULL, field TEXT NOT NULL, revision INTEGER NOT NULL,
+            value, changed_at TEXT NOT NULL, operation_id TEXT NOT NULL,
+            PRIMARY KEY (card_id, field, revision),
+            CHECK ((field = 'favorite' AND value IS NOT NULL AND value IN (0, 1))
+                OR (field = 'interest' AND (value IS NULL OR value IN ('interested', 'dismissed'))))
+        ) WITHOUT ROWID
+    """)
+    now = datetime.now(timezone.utc).isoformat()
+    for field in changed:
+        state[field] = changes[field]
+        revisions[field] += 1
+        db.execute("""
+            INSERT INTO feedback_changes (card_id, field, revision, value, changed_at, operation_id)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (card_id, field, revisions[field], state[field], now, operation_id))
+    return state
