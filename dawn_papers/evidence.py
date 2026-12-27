@@ -15,6 +15,7 @@ from urllib.parse import urlencode, urlsplit
 
 from . import _feeds as feeds
 from . import _public as net
+from . import _updates as updates
 
 
 _pdf_lock = Lock()  # PDFium 不支持并发调用。
@@ -174,16 +175,29 @@ def _post(candidate, cancelled):
         raise ValueError("原帖不一致")
     text = net.Text(body, lambda t, a: t == "p").text()
     # 只认原帖明确陈述的动作。预告到点不能自动转为兑现。
-    if re.search(r"\b(?:might|maybe|rumor|joke|hopefully)\b|\?", text, re.I):
+    if re.search(r"\b(?:might|maybe|rumor|joke|hopefully|not|never|won't|isn't)\b|\?", text, re.I):
         raise ValueError("公告含义待核")
-    if re.search(r"\b(?:will|tomorrow|going to)\b.{0,70}\breset", text, re.I):
-        phase = "预告"
-    elif re.search(r"\b(?:issued|granted|given)\b.{0,50}\b(?:banked reset|reset credit)", text, re.I):
+    done = planned = issuing = underway = False
+    for sentence in re.split(r"[.!;]+", text):
+        if re.search(r"\b(?:will|tomorrow|going to|next week)\b", sentence, re.I):
+            if re.search(r"\breset\b", sentence, re.I) or (
+                    done and re.search(r"\banother (?:one|reset)\b", sentence, re.I)):
+                planned = True
+        elif re.search(r"\b(?:issued|granted|given)\b.{0,50}\b(?:banked reset|reset credit)", sentence, re.I):
+            issuing = True
+        elif re.search(r"\b(?:we(?:'ve| have)?|just|has been|have been)\s+(?:just )?reset\b|"
+                       r"\breset\b.{0,45}\b(?:done now|completed|is live)\b", sentence, re.I):
+            done = True
+        elif re.search(r"\bresetting\b.{0,40}\b(?:quota|limits?|usage)\b", sentence, re.I):
+            underway = True
+    if done:
+        phase = "兑现及预告" if planned else "兑现"
+    elif issuing:
         phase = "已发券"
-    elif re.search(r"\b(?:we(?:'ve| have)?|just|has been|have been)\s+(?:just )?reset\b", text, re.I):
-        phase = "兑现"
-    elif re.search(r"\breset\b.{0,45}\b(?:done now|completed|is live)\b", text, re.I):
-        phase = "兑现"
+    elif planned:
+        phase = "预告"
+    elif underway:
+        phase = "进行中"
     else:
         raise ValueError("缺少明确的公告原文")
     # 仅从已核实的原帖编号还原发帖时刻，不据此推断额度生效或个人到账。
@@ -267,6 +281,8 @@ def _web(candidate, cancelled):
         changes.update(phase="已恢复" if re.search(r"\bResolved\b", text[:250]) else "已确认",
                        event_at=candidate.get("updated_at") or candidate.get("event_at") or
                        candidate.get("published_at"))
+    elif material == "product" and source == updates.SOURCE and url in updates.LOGS:
+        url, text, changes = updates.confirm(candidate, cancelled)
     elif material == "product" and source == "X":
         text, changes = _post(candidate, cancelled)
     elif material == "product" and source == "官方帮助中心" and host in (

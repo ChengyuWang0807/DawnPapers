@@ -11,6 +11,7 @@ import zlib
 
 
 HOSTS = frozenset({
+    "antigravityreset.org", "aistudio.google.com", "developers.openai.com", "learn.chatgpt.com",
     "arxiv.org", "export.arxiv.org", "huggingface.co", "github.com", "api.github.com",
     "openai.com", "deepmind.google", "status.openai.com", "status.claude.com",
     "resetnow.ai", "codex-reset.com", "help.openai.com", "news.ycombinator.com",

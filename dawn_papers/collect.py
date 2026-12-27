@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 
 from . import _feeds as feeds
 from . import _public as net
+from . import _updates as updates
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,10 @@ def _sources(queries):
             yield Feed(prefix + "HF Models", "Hugging Face",
                        HF + "models?" + urlencode({"search": term, "limit": 10, "full": "true"}),
                        feeds.models, snapshot=True)
+            if re.search(r"(?i)skill|plugin|agent|mcp|extension|开源|插件|技能|智能体", term):
+                yield Feed(prefix + "Hacker News", "Hacker News",
+                           HN + urlencode({"query": term, "tags": "story", "hitsPerPage": 20}),
+                           feeds.discussion, snapshot=True)
         return
 
     yield Feed("HF Papers 日榜", "arXiv", HF + "daily_papers?date=", feeds.hf_papers)
@@ -79,6 +84,14 @@ def _sources(queries):
     yield Feed("ResetNow", "X", "https://resetnow.ai/agent/index.json", feeds.product_leads, 3, True)
     yield Feed("Tibo Radar", "X", "https://codex-reset.com/api/timeline",
                partial(feeds.product_leads, radar=True), 3, True)
+    for url, (product, _, _, parser) in updates.LOGS.items():
+        yield Feed(product + " 更新日志", updates.SOURCE, url, parser, 14)
+    yield Feed("Antigravity Reset", "X", "https://antigravityreset.org/quota-reset-history",
+               feeds.antigravity_leads, 30, True)
+    yield Feed("Hacker News · 开源插件", "Hacker News", HN + "query=codex+plugin&tags=story&hitsPerPage=30",
+               feeds.discussion, 7, True)
+    yield Feed("Hacker News · 开源技能", "Hacker News", HN + "query=agent+skills&tags=story&hitsPerPage=30",
+               feeds.discussion, 7, True)
     yield Feed("Hacker News", "Hacker News", HN + "query=LLM&tags=story&hitsPerPage=30",
                feeds.discussion, 7, True)
 
@@ -123,10 +136,15 @@ def _read(feed, now, cursors, targeted, stop):
                      for i in range(min((now.date() - start.date()).days + 1, 6))]
         for date in dates:
             net.check(stop)
-            data = net.get(feed.url + date, stop)
-            for row in feed.parse(data):
+            if feed.url in updates.LOGS:
+                entries = updates.read(feed.url, stop)
+            else:
+                entries = feed.parse(net.get(feed.url + date, stop))
+            for row in entries:
                 net.check(stop)
                 dt = row.get("updated_at") or row.get("event_at") or row.get("published_at")
+                if feed.source in ("X", "Hacker News"):
+                    dt = row.get("listed_at") or dt
                 if feed.channel == "HF Models 新发布":
                     dt = row.get("published_at")
                 if date:
@@ -174,8 +192,6 @@ def _merge(rows):
         if row["material"] == "paper":
             # 无修订号的榜单只合到最新一版，明确的历史修订各自保留。
             key += (row.get("version") or f"v{versions.get(identifier, 0)}",)
-        elif row["material"] == "project":
-            key = row["source_id"], row["url"].casefold()
         old = found.get(key)
         if old is None:
             found[key] = row
@@ -199,7 +215,8 @@ def fetch(*, now, cursors, queries, progress, cancelled):
     sources = list(_sources(queries))
     if not sources or cancelled():
         return [], []
-    deadline = monotonic() + 75
+    # 75 秒预算内给已在读取的连接留出一次 socket 超时和收尾时间。
+    deadline = monotonic() + 65
 
     def stop():
         return cancelled() or monotonic() >= deadline

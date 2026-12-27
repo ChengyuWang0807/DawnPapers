@@ -162,6 +162,24 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(row["event_at"])
         self.assertNotIn("already reset", refs[0]["excerpt"])
 
+    def test_completed_plus_future_reset_replaces_aggregator_scope_and_time(self):
+        url = "https://x.com/thsottiaux/status/1900000000000000001"
+        row = dict(material="product", kind="brief", source_id="X", event_id="p2",
+                   external_id=url.split("/")[-1], verification="pending", url=url,
+                   published_at="2025-03-12T00:00:00Z",
+                   original_title="All subscribers have received both resets", excerpt="All subscribers")
+        post = "A Plus reset was delayed but is done now. Tomorrow there is another one."
+        self.get.return_value = json.dumps({
+            "url": url, "author_url": "https://x.com/thsottiaux",
+            "html": f'<p>{post}</p><a href="{url}">date</a>',
+        }).encode()
+        refs, _ = self.verify(row)
+        self.assertEqual(row["phase"], "兑现及预告")
+        self.assertEqual(row["event_at"], "2025-03-13T01:44:34.949000+00:00")
+        self.assertEqual(row["published_at"], row["event_at"])
+        for text in (row["original_title"], row["excerpt"], refs[0]["excerpt"]):
+            self.assertEqual(text, post)
+
     def test_model_requires_matching_revision_and_public_card(self):
         row = dict(event_id="m1", material="model", source_id="Hugging Face", version="0"*40,
                    external_id="test/demo", url="https://huggingface.co/test/demo",

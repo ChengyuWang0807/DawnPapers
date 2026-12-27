@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 from ._public import Text, clean, trusted
 
 
-ARXIV = r"(\d{4}\.\d{4,5})(v[1-9]\d*)?"
+ARXIV = r"(\d{4}\.\d{4,5})(v[1-9]\d{0,5})?"
 REPO = r"[\w-][\w.-]*/[\w-][\w.-]*"
 BLOGS = {"openai.com": "OpenAI 官方博客", "deepmind.google": "Google DeepMind"}
 STATUS = "https://status.openai.com/api/v2/incidents.json"
@@ -81,15 +81,20 @@ def projects(data):
         repo = row["full_name"]
         if row.get("private") or row.get("fork") or not re.fullmatch(REPO, repo):
             continue
-        yield candidate("project", "GitHub", row["id"], repo, "https://github.com/" + repo,
-                        row.get("description"), publisher=repo.split("/")[0], tags=row.get("topics", [])[:10],
+        yield candidate("project", "GitHub", repo.casefold(), repo, "https://github.com/" + repo,
+                        row.get("description"), repository_id=str(row["id"]), publisher=repo.split("/")[0],
+                        tags=row.get("topics", [])[:10],
                         heat=int(row.get("stargazers_count", 0)), updated_at=stamp(row.get("pushed_at")))
 
 
-def xml(data, source, repo=None):
+def xml_root(data):
     if b"<!" in data and re.search(br"<!DOCTYPE|<!ENTITY", data, re.I):
         raise ValueError("不支持的 XML 声明")
-    root = ET.fromstring(data.decode("utf-8-sig"))
+    return ET.fromstring(data.decode("utf-8-sig"))
+
+
+def xml(data, source, repo=None):
+    root = xml_root(data)
     rss = root.find("channel")
     if rss is not None and source in BLOGS.values():
         for item in rss.findall("item"):
@@ -164,8 +169,21 @@ def product_leads(data, radar=False):
             continue
         yield candidate("product", source, key, row.get("title") or row.get("summary") or product,
                         url, row.get("summary"), publisher=author, product=product, kind="brief",
-                        direction="AI 产品", published_at=stamp(row.get("announced_at")),
+                        direction="AI 产品", listed_at=stamp(row.get("announced_at")),
                         listed_day=row.get("date" if radar else "published"))
+
+
+def antigravity_leads(data):
+    dates = dict(re.findall(r'<time id="archive-time-(\d+)" datetime="([^"]+)"', data.decode()))
+    matches = re.findall(r'<blockquote cite="(https://x\.com/(\w+)/status/(\d+))">(.*?)</blockquote>',
+                         data.decode(), re.S)
+    if not matches:
+        raise ValueError("未找到可回查的公告索引")
+    for url, author, key, body in matches:
+        if key in dates:
+            yield candidate("product", "X", key, "Antigravity · 额度线索", url, Text(body).text(),
+                            kind="brief", direction="AI 产品", publisher=author, product="Antigravity",
+                            listed_at=stamp(dates[key]))
 
 
 def discussion(data):
@@ -175,6 +193,9 @@ def discussion(data):
         match = re.fullmatch(r"https?://arxiv\.org/abs/" + ARXIV, url)
         if match:
             yield paper(url.rsplit("/", 1)[-1], row["title"], "", [], heat=int(row.get("points") or 0))
-        elif re.fullmatch("https://github.com/" + REPO, url):
+        elif re.fullmatch("https://github.com/" + REPO + "/?", url):
+            url = url.rstrip("/")
             repo = url.removeprefix("https://github.com/")
-            yield candidate("project", "GitHub", repo, repo, url, row["title"], tags=["社区线索"])
+            yield candidate("project", "GitHub", repo.casefold(), repo, url, row["title"], tags=["社区线索"],
+                            publisher=repo.split("/")[0], listed_at=stamp(row.get("created_at")),
+                            heat=int(row.get("points") or 0))
