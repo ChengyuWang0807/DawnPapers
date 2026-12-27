@@ -26,6 +26,7 @@ const result = {items:[item], total:11, page:1, page_size:10, sources:["arXiv","
 reply = result;
 const {show,hide} = openLibrary({
   root, epoch:"e/1", topics:["AI Infra","Agent"], days:[issue.day],
+  displayPath:"D:\\\\样本\\\\我的资料库\\\\",
   request:async (path,method,body) => {
     lastMethod=method; lastBody=body;
     calls.push(new URL(path,"http://localhost"));
@@ -108,6 +109,27 @@ class LibraryUITests(unittest.TestCase):
           await settle();
           assert(!latest().has("q") && !latest().has("day") && latest().get("page")==="1","重置");
         """)
+
+    def test_library_name_and_empty_categories(self):
+        self.run_page("""
+          reply = {...result, items:[], total:0};
+          await show();
+          assert(find(".lib-name").textContent==="我的资料库" && !root.innerText.includes("样本"),"只显示库短名");
+          const empty = () => find(".lib-empty").innerText;
+          assert(empty().includes("资料库为空"),"全库无资料");
+          for (const [id,label] of [["favorite","收藏"],["interested","感兴趣"],["dismissed","不感兴趣"]]) {
+            find(".lib-views button[value="+id+"]").click();
+            await settle();
+            assert(empty().includes(label) && !empty().includes("筛选"),"空分类 "+id);
+            find(".lib-filters input").click();
+            await settle();
+            assert(empty().includes("没有匹配"),"分类叠加筛选");
+            find(".lib-reset").click();
+            await settle();
+            assert(empty().includes(label) && latest().get("view")===id,"重置后仍在分类");
+          }
+          assert(document.documentElement.scrollWidth<=innerWidth,"窄屏不溢出");
+        """, width=360)
 
     def test_categories_start_unfiltered_and_reset_stays_in_category(self):
         self.run_page("""
@@ -273,7 +295,7 @@ class LibraryUITests(unittest.TestCase):
           const old = show();
           hide();
           reply = {...result,items:[],total:0};
-          await show();
+          await show("arXiv");
           finish(result);
           await old;
           assert(!find(".lib-row") && root.innerText.includes("没有匹配"),"忽略迟到响应");

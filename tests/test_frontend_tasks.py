@@ -283,7 +283,7 @@ class TaskTests(unittest.TestCase):
         self.run_reader("""
           assert(!$("task-body").hidden && !$("task-retry").hidden && $("task-body").innerText.includes("任务中断"),
                  "重开页面可见手动重试");
-          assert($("task-info").innerText.includes("缺少的 5 条普通卡") &&
+          assert($("task-info").innerText.includes("按原条件") && $("task-info").innerText.includes("缺少的 5 条普通卡") &&
                  $("task-info").innerText.includes("不改写往期"), "只补原任务的缺额");
           taskReplies.push(job);
           $("task-retry").click(); $("task-retry").click(); await settle();

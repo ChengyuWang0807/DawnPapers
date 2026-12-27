@@ -279,7 +279,7 @@ function theme(dark) {
   get("theme").setAttribute("aria-label", get("theme").title);
 }
 
-export async function openReader(days, topics, request, epoch, settings, preparedDay) {
+export async function openReader(days, topics, request, epoch, settings, preparedDay, displayPath) {
   days = [...days];
   if (preparedDay && !days.includes(preparedDay)) days.unshift(preparedDay);
   const scope = "?epoch=" + encodeURIComponent(epoch);
@@ -374,6 +374,23 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     }
   }
 
+  function clearUndo() {
+    if (!notice.querySelector(".undo-dismiss")) return;
+    notice.hidden = true;
+    notice.replaceChildren();
+  }
+
+  function offerUndo(id, previous) {
+    const row = [...stories.children].find(card => card.dataset.cardId === id);
+    // 复用重排后原卡上的按钮，恢复先前兴趣，收藏由独立字段管理。
+    const key = previous === "interested" ? "interested" : "dismissed";
+    const control = row?.querySelector('.feedback-controls button[value="' + key + '"]');
+    if (!control) return;
+    notice.replaceChildren("已移至本期末尾。", button("撤销", "undo-dismiss", () => control.click()),
+      button("关闭", "", clearUndo));
+    notice.hidden = false;
+  }
+
   async function updateDaily(id, before, changes) {
     const displayed = issue;
     try {
@@ -381,6 +398,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       if (issue?.day === displayed.day && root.hidden) {
         const merged = mergeFeedback(id, saved);
         if (issue !== displayed || (before.interest === "dismissed") !== (merged.interest === "dismissed")) filter();
+        if (changes.interest === "dismissed" && merged.interest === "dismissed") offerUndo(id, before.interest);
         return merged;
       }
       return saved;
@@ -463,7 +481,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     if (!root.hidden) return;
     origin ??= position();
     switchView(true);
-    library ??= openLibrary({ root, request, epoch, topics, days,
+    library ??= openLibrary({ root, request, epoch, topics, days, displayPath,
       onDetail: openDetail, onLocate: locate, onChange: saveFeedback, onError: report, onStorage: showStorage });
     library.show(sourceId);
   }
@@ -518,6 +536,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   if (!days.length) empty();
 
   function filter() {
+    clearUndo();
     for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.value === direction));
     const cards = issue.cards.filter(card => (!direction || card.direction === direction) &&
       (!sources.value || card.source_id === sources.value));
@@ -547,6 +566,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     const key = ++generation;
     const day = days[index];
     if (!background) {
+      clearUndo();
       issue = evidence = null;
       enter.disabled = get("back-library").disabled = true;
       dates.value = day;

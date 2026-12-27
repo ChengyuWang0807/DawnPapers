@@ -120,7 +120,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       detail.push("本次没有新增内容。");
     }
     if (retry && gap > 0) {
-      detail.unshift("重试只补本次缺少的 " + gap + " 条普通卡，不改写往期。");
+      const retryLabel = job.action === "append" ? "按原条件重试追加，" : "重试";
+      detail.unshift(retryLabel + "只补本次缺少的 " + gap + " 条普通卡，不改写往期。");
     } else if (job?.action === "append" && gap > 0 && !active()) {
       detail.push("本次还有 " + gap + " 条未追加。");
     }

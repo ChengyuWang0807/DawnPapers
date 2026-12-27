@@ -80,7 +80,7 @@ export function artwork(card) {
   if (card.kind !== "brief" && illustrations.has(card.card_id)) return "/static/art/" + card.card_id + ".png";
 }
 
-export function openLibrary({root, request, epoch, topics, days, onDetail, onLocate, onChange, onError, onStorage}) {
+export function openLibrary({root, request, epoch, topics, days, displayPath, onDetail, onLocate, onChange, onError, onStorage}) {
   let view = "all", direction = "", page = 1, position = 0;
   let active = false, sequence = 0, timer;
   const sidebar = libNode("aside", "lib-side");
@@ -95,6 +95,12 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
   const heading = libNode("h2", "", "资料库");
   heading.append(libNode("small", "", "LIBRARY"));
   sidebar.append(heading);
+  const name = displayPath?.split(/[\\/]/).filter(Boolean).at(-1);
+  if (name) {
+    const current = libNode("div", "lib-name", name);
+    current.title = displayPath;
+    sidebar.append(current);
+  }
   const views = libNode("div", "lib-views");
   const directions = libNode("div", "lib-directions");
   const labels = { all: "全部资料", favorite: "我的收藏", interested: "感兴趣", dismissed: "不感兴趣" };
@@ -268,7 +274,14 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
     source.value = selected;
     slots.replaceChildren(...result.items.map(row));
     if (!result.total) {
-      slots.append(libNode("p", "lib-empty", !days.length ? "资料库为空" : "没有匹配的资料，请调整或重置筛选。"));
+      const empty = {
+        all: "资料库为空，生成日报后可在这里查找。",
+        favorite: "还没有收藏。点击卡片上的收藏按钮即可保存。",
+        interested: "还没有标记为感兴趣的资料。",
+        dismissed: "还没有标记为不感兴趣的资料。",
+      };
+      slots.append(libNode("p", "lib-empty", selectedFilters.length
+        ? "没有匹配的资料，请调整或重置筛选。" : empty[view]));
     }
     stats.textContent = "匹配 " + result.total + " 条 · " + result.pdf_count +
       " 份 PDF · 附件 " + libSize(result.attachment_bytes);

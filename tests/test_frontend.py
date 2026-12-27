@@ -500,7 +500,7 @@ class FrontendTests(unittest.TestCase):
                          field_revisions:{favorite:1, interest:0}};
           async function save(key, reply) {
             responses.push(structuredClone(reply));
-            const btn = control(key);
+            const btn = key==="undo" ? $("reader-notice").querySelector(".undo-dismiss") : control(key);
             btn.click(); btn.click();
             await new Promise(resolve => setTimeout(resolve, 10));
             assert(!responses.length && last().method === "PATCH" && last().path === "/feedback/k-p",
@@ -519,9 +519,31 @@ class FrontendTests(unittest.TestCase):
           await save("dismissed", state);
           assert(order()==="k-p,k-r,k-x" && last().data.interest===null &&
                  last().data.field_revisions.interest===1, "撤销还原刊序");
+          for (const previous of [null, "interested"]) {
+            if (previous) {
+              state.interest = previous; state.field_revisions.interest++;
+              await save("interested", state);
+            }
+            state.interest = "dismissed"; state.field_revisions.interest++;
+            await save("dismissed", state);
+            assert(!$("reader-notice").hidden && $("reader-notice").innerText.includes("本期末尾"),
+                   "沉底后立即提示");
+            state.interest = previous; state.field_revisions.interest++;
+            await save("undo", state);
+            assert(last().data.interest===previous && !("favorite" in last().data) &&
+                   last().data.field_revisions.interest===state.field_revisions.interest-1 &&
+                   control("favorite").getAttribute("aria-pressed")==="true" &&
+                   order()==="k-p,k-r,k-x" && $("reader-notice").hidden, "撤销恢复原兴趣和刊序，保留收藏");
+          }
           await save("favorite", {code:"unavailable", message:"保存失败"});
           assert(!$("reader-notice").hidden && control("favorite").getAttribute("aria-pressed")==="true",
                  "失败不能误报取消收藏");
+          state.interest = "dismissed"; state.field_revisions.interest++;
+          await save("dismissed", state);
+          $("sources").value = "X";
+          $("sources").dispatchEvent(new Event("change"));
+          assert($("reader-notice").hidden && !$("reader-notice").querySelector(".undo-dismiss"),
+                 "筛选重绘后没有旧卡撤销入口");
         """, query="", startup="""
           sample.ready.issue_days = [sample.issue.day];
           responses.splice(0, 1, sample.ready, sample.issue);
