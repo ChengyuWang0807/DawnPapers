@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -13,6 +14,10 @@ from time import monotonic
 
 class InvalidResult(ValueError):
     """调用未完成或结果不符合约定。"""
+
+
+class InvocationFailed(InvalidResult):
+    """子进程或本轮调用没有正常完成。"""
 
 
 class Cancelled(Exception):
@@ -115,19 +120,35 @@ def _parse(data):
     raise InvalidResult
 
 
-def _usage(output):
+def _usage(output, *, final=None):
     usage = None
+    started = reconnecting = False
+    last_message = None
     for line in output.splitlines():
         if not line.strip():
             continue
         event = _parse(line)
         kind = event.get("type")
-        if kind in ("error", "turn.failed", "turn.cancelled") or usage is not None:
+        if usage is not None:
             raise InvalidResult
-        if kind in ("item.started", "item.updated", "item.completed"):
+        if kind in ("turn.failed", "turn.cancelled"):
+            raise InvocationFailed
+        if kind == "error":
+            # 只识别 CLI 在同一轮内部重连的进度提示。应用本身不重发。
+            message = event.get("message")
+            progress = re.fullmatch(r"Reconnecting(?:\.\.\.|…) ([1-9]\d?)/([1-9]\d?)",
+                                    message if isinstance(message, str) else "")
+            if (not started or set(event) != {"type", "message"} or not progress
+                    or int(progress[1]) > int(progress[2])):
+                raise InvocationFailed
+            reconnecting = True
+            last_message = None
+        elif kind in ("item.started", "item.updated", "item.completed"):
             item = event.get("item")
             if not isinstance(item, dict) or item.get("type") not in ("agent_message", "reasoning"):
                 raise InvalidResult
+            if reconnecting and kind == "item.completed" and item["type"] == "agent_message":
+                last_message = item.get("text")
         elif kind == "turn.completed":
             raw = event.get("usage")
             if raw is None:
@@ -138,10 +159,18 @@ def _usage(output):
             fields = ("input_tokens", "cached_input_tokens", "output_tokens",
                       "reasoning_output_tokens", "total_tokens")
             usage = {k: raw[k] for k in fields if type(raw.get(k)) is int and raw[k] >= 0}
-        elif kind not in ("thread.started", "turn.started"):
+        elif kind == "turn.started" and not started:
+            started = True
+        elif kind != "thread.started" or started:
             raise InvalidResult
     if usage is None:
-        raise InvalidResult
+        raise InvocationFailed
+    if reconnecting:
+        if not isinstance(last_message, str) or not last_message:
+            raise InvocationFailed
+        # 必须有重连之后的新答复，并且与最终结构化结果一致，不能复用中断前的片段。
+        if not final or _parse(last_message.encode("utf-8")) != _parse(final):
+            raise InvalidResult
     return usage
 
 
@@ -157,10 +186,10 @@ def _process_tree(process):
             api.CreateJobObjectW.restype = c_void_p
             job = c_void_p(api.CreateJobObjectW(None, None))
             if not job:
-                raise InvalidResult
+                raise InvocationFailed
             if not api.AssignProcessToJobObject(job, c_void_p(int(process._handle))):
                 if process.poll() is None:
-                    raise InvalidResult
+                    raise InvocationFailed
         yield
     finally:
         if job:
@@ -209,11 +238,17 @@ def run(prompt, schema, *, cancelled, timeout=180):
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ) as process:
             output = _communicate(process, prompt.encode("utf-8"), cancelled, timeout)
-            if process.returncode or len(output) > 2_000_000:
+            if process.returncode:
+                raise InvocationFailed
+            if len(output) > 2_000_000:
                 raise InvalidResult
-        usage = _usage(output)
         path = root / "result.json"
-        if (not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1
-                or not 0 < path.stat().st_size <= 256_000):
+        final = None
+        if path.is_file() and not path.is_symlink():
+            info = path.stat()
+            if info.st_nlink == 1 and 0 < info.st_size <= 256_000:
+                final = path.read_bytes()
+        usage = _usage(output, final=final)
+        if not final:
             raise InvalidResult
-        return _parse(path.read_bytes()), usage
+        return _parse(final), usage

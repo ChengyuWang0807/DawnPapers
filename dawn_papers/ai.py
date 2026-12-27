@@ -28,7 +28,6 @@ title、summary、detail 中所有阿拉伯数字（含型号）必须逐处用 
 不编造数据，证据不足省略该事件。沿用各事件输入的 direction，给出至多五个简短技术标签。"""
 
 _CANCEL = "已停止，未采用本次模型结果。"
-_FAILURE = "模型调用未完成或返回无效，仅复用已核实的完整卡片。"
 
 
 def _call(runner, task, schema, data, cancelled):
@@ -178,6 +177,19 @@ def _selection(raw, items, context):
 _FAILURES = (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError)
 
 
+def _failure(stage, error):
+    # 只能使用固定分类，绝不拼接原始异常、命令行或响应内容。
+    if isinstance(error, FileNotFoundError):
+        reason = "失败，找不到 Codex CLI 程序"
+    elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
+        reason = "超时"
+    elif isinstance(error, (ai_cli.InvocationFailed, OSError, RuntimeError, subprocess.SubprocessError)):
+        reason = "未成功，Codex CLI 未正常完成"
+    else:
+        reason = "输出不合格，未采用本次结果"
+    return f"{stage}阶段模型调用{reason}。仅复用已核实的完整卡片。"
+
+
 def select(candidates, context, *, progress, cancelled, runner=None) -> dict:
     """一次精排。空池也可请求拟词；无合格内容与不可用分别返回。"""
     if cancelled():
@@ -198,8 +210,8 @@ def select(candidates, context, *, progress, cancelled, runner=None) -> dict:
         return dict(_selection(raw, items, context), usage=usage)
     except ai_cli.Cancelled:
         return _empty("fallback", warning=_CANCEL)
-    except _FAILURES:
-        result = _empty("fallback", warning=_FAILURE)
+    except _FAILURES as exc:
+        result = _empty("fallback", warning=_failure("筛选" if items else "拟词", exc))
         if usage:
             result["usage"] = usage
         if cancelled():
@@ -269,10 +281,12 @@ def write_cards(candidates, context, *, progress, cancelled, runner=None) -> dic
                     complete[key] = check.validate_card(card, items[key], context, excerpts[key])
                 except (TypeError, ValueError):
                     skipped = True
+            if raw["cards"] and not any(key in complete for key in excerpts):
+                raise ai_cli.InvalidResult
         except ai_cli.Cancelled:
             return dict(cards=[], warning=_CANCEL)
-        except _FAILURES:
-            result["warning"] = _FAILURE
+        except _FAILURES as exc:
+            result["warning"] = _failure("写卡", exc)
     if cancelled():
         return dict(cards=[], warning=_CANCEL)
     if skipped or len(complete) < len(items):
