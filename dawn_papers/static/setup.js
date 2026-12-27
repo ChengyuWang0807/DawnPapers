@@ -1,3 +1,5 @@
+import { openReader } from "./reader.js";
+
 const byId = id => document.getElementById(id);
 const names = {
   directions: "研究方向", research_preference: "我的研究偏好",
@@ -149,6 +151,8 @@ function render(result, message, kind) {
   }
   state = result;
   pick = null;
+  byId("settings-page").hidden = false;
+  byId("back-to-paper").hidden = !ready();
   const offline = state.state === "unavailable";
   byId("title").textContent = ready() ? "个人设置" : offline ? "资料库不可用" : "首次设置";
   document.title = byId("title").textContent + " · 朝闻道";
@@ -167,6 +171,8 @@ function render(result, message, kind) {
 }
 
 function failClosed(message, forbidden = false) {
+  byId("settings-page").hidden = false;
+  byId("back-to-paper").hidden = true;
   byId("setup").hidden = true;
   byId("refresh").hidden = forbidden;
   pick = pending = token = null;
@@ -174,9 +180,15 @@ function failClosed(message, forbidden = false) {
   notice(message, "error");
 }
 
-async function reload(message, kind) {
+async function reload(message, kind, startup = false) {
   try {
-    render(await request("/bootstrap"), message, kind);
+    const result = await request("/bootstrap");
+    if (startup && result.state === "ready" && new URLSearchParams(location.search).get("settings") !== "1") {
+      byId("settings-page").hidden = true;
+      await openReader(result.issue_days ?? [], topics, request);
+    } else {
+      render(result, message, kind);
+    }
   } catch (error) {
     const forbidden = error.status === 403;
     failClosed(forbidden ? "会话已失效，请重新打开本机页面。" :
@@ -325,5 +337,6 @@ byId("setup").onsubmit = event => {
   update();
   if (!byId("save").disabled && event.currentTarget.reportValidity()) run("正在保存…", save);
 };
-byId("refresh").onclick = () => run("正在读取…", reload);
-run("正在读取…", reload);
+const start = () => run("正在读取…", () => reload(undefined, undefined, !draft));
+byId("refresh").onclick = start;
+start();

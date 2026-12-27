@@ -3,18 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>设置 · 朝闻道</title>
+  <title>朝闻道日报</title>
   <link rel="stylesheet" href="/static/setup.css">
+  <link rel="stylesheet" href="/static/reader.css">
   <script type="module" src="/static/setup.js"></script>
 </head>
 <body>
+  <noscript>请启用 JavaScript 后重新打开本机页面。</noscript>
+  <div id="settings-page" hidden>
   <header><img src="/static/masthead.png" alt="朝闻道日报 · Dawn Papers" width="302" height="110"></header>
   <main>
+    <a id="back-to-paper" href="/" hidden>← 返回日报</a>
     <div class="headline">
       <h1 id="title">设置</h1>
       <img src="/static/sunrise.png" alt="" width="436" height="165">
     </div>
-    <noscript>请启用 JavaScript 后重新打开本机页面。</noscript>
     <div id="notice" role="status" aria-live="polite" tabindex="-1">正在读取设置…</div>
     <button id="refresh" hidden>重新读取</button>
     <section id="review" hidden>
@@ -86,6 +89,40 @@
         </footer>
       </fieldset>
     </form>
+  </main>
+  </div>
+  <main id="paper" hidden>
+    <div class="mast">
+      <div id="calendar">
+        <div class="date-nav">
+          <button id="older" aria-label="上一期" title="上一期"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <label class="day-label">
+            <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="17" rx="2"/><path d="M2 9h20M7 2v4m10-4v4M7 13h1m4 0h1m4 0h1M7 17h1m4 0h1"/></svg>
+            <span id="date"></span><select id="days" aria-label="选择期次"></select>
+          </label>
+          <button id="newer" aria-label="下一期" title="下一期"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+        </div>
+        <div id="edition"></div>
+      </div>
+      <h1><img src="/static/masthead.png" alt="朝闻道日报 · Dawn Papers"></h1>
+      <div class="tools">
+        <a href="/?settings=1" aria-label="个人设置" title="个人设置">
+          <svg viewBox="0 0 24 24"><path d="M9 4l1-2h4l1 2 2 1 2-.2 2 3.5-1.5 1.8v3.8l1.5 1.8-2 3.5-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.5 1.5-1.8v-3.8L3 8.3 5 4.8 7 5z"/><circle cx="12" cy="12" r="3.4"/></svg>
+        </a>
+        <button id="theme" aria-label="切换夜间模式" aria-pressed="false">
+          <svg class="moon" viewBox="0 0 24 24"><path d="M21 15A10 10 0 019 3a9.6 9.6 0 1012 12Z"/></svg>
+          <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg>
+        </button>
+      </div>
+    </div>
+    <nav id="filters" aria-label="筛选本期内容" hidden>
+      <div id="paper-topics"></div>
+      <label class="source"><select id="sources" aria-label="信息源"></select></label>
+    </nav>
+    <div id="paper-status" role="status"></div>
+    <div id="stories"></div>
+    <dialog id="detail" aria-label="深入总结"></dialog>
+    <dialog id="proof" aria-label="原文依据"></dialog>
   </main>
 </body>
 </html>
