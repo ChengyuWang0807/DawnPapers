@@ -1,6 +1,7 @@
 """单次、无会话的 Codex 调用。仅返回结构化结果及用量，不转发原始日志。"""
 
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -98,11 +99,20 @@ def _object(pairs):
     return obj
 
 
+def _invalid_constant(_):
+    raise InvalidResult
+
+
 def _parse(data):
-    result = json.loads(data.decode("utf-8"), object_pairs_hook=_object)
-    if not isinstance(result, dict):
-        raise InvalidResult
-    return result
+    try:
+        result = json.loads(data.decode("utf-8"), object_pairs_hook=_object,
+                            parse_constant=_invalid_constant)
+        if isinstance(result, dict):
+            return result
+    except (ValueError, RecursionError):
+        # JSONDecodeError.doc 和 UnicodeDecodeError.object 可能携带原始响应。
+        pass
+    raise InvalidResult
 
 
 def _usage(output):
@@ -119,11 +129,15 @@ def _usage(output):
             if not isinstance(item, dict) or item.get("type") not in ("agent_message", "reasoning"):
                 raise InvalidResult
         elif kind == "turn.completed":
-            raw = event.get("usage") or {}
+            raw = event.get("usage")
+            if raw is None:
+                raw = {}
             if not isinstance(raw, dict):
                 raise InvalidResult
-            usage = {k: raw[k] for k in ("input_tokens", "cached_input_tokens", "output_tokens")
-                     if type(raw.get(k)) is int and raw[k] >= 0}
+            # 保留 CLI 实报字段，不计算合计，也不把缓存和推理子项与主项相加。
+            fields = ("input_tokens", "cached_input_tokens", "output_tokens",
+                      "reasoning_output_tokens", "total_tokens")
+            usage = {k: raw[k] for k in fields if type(raw.get(k)) is int and raw[k] >= 0}
         elif kind not in ("thread.started", "turn.started"):
             raise InvalidResult
     if usage is None:
@@ -131,26 +145,47 @@ def _usage(output):
     return usage
 
 
+@contextmanager
+def _process_tree(process):
+    """Windows 下连同继承管道的子进程一起结束，先释放管道，再等待读写线程退出。"""
+    job = None
+    try:
+        if os.name == "nt":
+            from ctypes import WinDLL, c_void_p
+
+            api = WinDLL("kernel32")
+            api.CreateJobObjectW.restype = c_void_p
+            job = c_void_p(api.CreateJobObjectW(None, None))
+            if not job:
+                raise InvalidResult
+            if not api.AssignProcessToJobObject(job, c_void_p(int(process._handle))):
+                if process.poll() is None:
+                    raise InvalidResult
+        yield
+    finally:
+        if job:
+            api.TerminateJobObject(job, 1)
+            api.CloseHandle(job)
+        if process.poll() is None:
+            process.kill()
+
+
 def _communicate(process, data, cancelled, timeout):
     # Windows 的管道写入也可能阻塞。把读写放在同一工作线程，主线程负责停止。
     deadline = monotonic() + timeout
-    with ThreadPoolExecutor(max_workers=1) as executor:
+    with ThreadPoolExecutor(max_workers=1) as executor, _process_tree(process):
         result = executor.submit(process.communicate, data)
-        try:
-            while not result.done():
-                if cancelled():
-                    raise Cancelled
-                if monotonic() >= deadline:
-                    raise TimeoutError
-                wait([result], timeout=0.15)
+        while not result.done():
             if cancelled():
                 raise Cancelled
             if monotonic() >= deadline:
                 raise TimeoutError
-            return result.result()[0]
-        finally:
-            if process.poll() is None:
-                process.kill()
+            wait([result], timeout=0.15)
+        if cancelled():
+            raise Cancelled
+        if monotonic() >= deadline:
+            raise TimeoutError
+        return result.result()[0]
 
 
 def run(prompt, schema, *, cancelled, timeout=180):
