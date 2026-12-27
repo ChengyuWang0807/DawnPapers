@@ -154,6 +154,27 @@ class TaskTests(unittest.TestCase):
           assert(document.documentElement.scrollWidth<=innerWidth,"小屏无横向溢出");
         """, "taskReplies.push(state);", width=520)
 
+    def test_view_new_after_failed_turn_reloads_the_target_day(self):
+        self.run_reader("""
+          $("task-recent").click();
+          $("sources").value="X"; $("sources").dispatchEvent(new Event("change"));
+          await click("older","timeout");
+          assert($("days").value===past && !$("stories").childElementCount &&
+                 $("paper-status").innerText.includes("无法读取"),"往期读取失败不保留旧正文");
+          await click("task-view",updated);
+          assert(last().path==="/issues/"+day+"?epoch=e1" && $("days").value===day &&
+                 $("date").textContent===day.replaceAll("-",".") && $("sources").value==="X" &&
+                 $("task-view").innerText.includes("清除筛选"),"先取回新增所在期，保留筛选");
+          $("task-view").click(); await settle();
+          assert($("days").value===day && document.activeElement.dataset.cardId==="new" &&
+                 find(".fresh")===document.activeElement && taskCalls.length===1,"只在正确日期清筛选和定位");
+        ""","""
+          const past="2026-12-24";
+          ready.issue_days.push(past);
+          responses[1]=updated;
+          taskReplies.push({...state,revision:2,job:done});
+        """,width=375)
+
     def test_brief_first_and_original_card_without_numeric_claims(self):
         self.run_reader("""
           const rows = [...$("stories").children];

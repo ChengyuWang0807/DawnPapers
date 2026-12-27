@@ -532,6 +532,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     const key = ++generation;
     const day = days[index];
     if (!background) {
+      issue = evidence = null;
       enter.disabled = get("back-library").disabled = true;
       dates.value = day;
       dates.disabled = get("older").disabled = get("newer").disabled = true;
@@ -628,10 +629,10 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       switchView(false);
       get("back-library").hidden = false;
     }
-    if (issue?.day !== job.day || !issue.cards.some(c => c.card_id === job.first_new_card_id)) {
-      await turn(index, position());
-    }
-    if (expired || issue?.day !== job.day || !issue.cards.some(c => c.card_id === job.first_new_card_id)) throw Error();
+    const loaded = () => dates.value === job.day && issue?.day === job.day &&
+      issue.cards.some(c => c.card_id === job.first_new_card_id);
+    if (!loaded()) await turn(index, position());
+    if (expired || !loaded()) throw Error();
     if (clear) {
       direction = sources.value = "";
       filter();
