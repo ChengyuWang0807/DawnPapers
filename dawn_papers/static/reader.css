@@ -176,6 +176,8 @@ body:has(#paper:not([hidden])) { width: min(96%, 1520px); }
 }
 #paper-status { text-align: center; padding: 12vh 0; }
 #paper-status h2 { margin-bottom: 1em; }
+#paper:has(#calendar[hidden]) #paper-status { padding: 10vh 0 0; }
+#paper .empty-settings { font-size: .95em; color: var(--muted); }
 html:has(dialog[open]) { overflow: hidden; }
 #paper dialog {
   width: min(90vw, 850px);
@@ -243,14 +245,14 @@ html:has(dialog[open]) { overflow: hidden; }
   #paper-topics { grid-template-columns: repeat(5, minmax(0, 1fr)); font-size: clamp(12px, 3.35vw, 16px); }
   #paper-topics button { height: 3em; }
   #stories article { padding: 1.3em 0; }
-  #stories .lead:has(.art) { grid-template-columns: 1fr; }
+  #stories .lead:has(.art) { grid-template-columns: minmax(0, 1fr); }
   #stories .lead .art { grid-row: 1; max-height: 32vh; }
   .work, .lead .work { font-size: 29px; }
   #paper .lead .title { font-size: 28px; }
   #stories .summary, #stories .lead .summary { font-size: 16px; }
   #paper .actions, #paper .regular .actions { font-size: 16px; margin-top: 1em; }
   #paper .actions button, #paper .actions a, #theme, .tools a { min-height: 36px; display: inline-flex; align-items: center; }
-  #stories .regular:has(.art) { grid-template-columns: 1fr; }
+  #stories .regular:has(.art) { grid-template-columns: minmax(0, 1fr); }
   #stories .regular .art { grid-row: 1; max-height: 24vh; }
 }
 
@@ -265,6 +267,15 @@ html:has(dialog[open]) { overflow: hidden; }
 #reader-notice button { text-decoration: underline; margin-left: 1em; }
 #stories article[tabindex="-1"] { scroll-margin-top: 4em; }
 #stories article:focus { outline: 2px solid var(--active); outline-offset: -2px; }
+#stories .fresh { background: color-mix(in srgb, var(--active) 8%, transparent); }
+#stories .fresh .meta::before {
+  content: "本次新增";
+  color: var(--paper);
+  background: var(--active);
+  font-size: .9em;
+  padding: .08em .5em;
+  border-radius: 3px;
+}
 @media (max-width: 480px) {
   #edition { margin-left: 0; }
   #open-library svg { display: none; }

@@ -120,6 +120,7 @@ const beijing = new Intl.DateTimeFormat("zh-CN", {
 function dateLabel(card, day) {
   const date = card.event_at && new Date(card.event_at);
   if (!date || !Number.isFinite(date.getTime())) return "收录于 " + day.slice(5).replace("-", ".");
+  if (card.kind === "brief") return timeLabel(card.event_at).replace("/", ".") + " 北京时间";
   return beijing.format(date).replace("/", ".");
 }
 
@@ -240,7 +241,15 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   }
 
   function position() {
-    return {day: dates.value, direction, source: sources.value, y: window.scrollY};
+    const current = {day: dates.value, direction, source: sources.value, y: window.scrollY};
+    if (current.y && root.hidden) {
+      const anchor = [...stories.children].find(row => row.getBoundingClientRect().bottom > 0);
+      if (anchor) {
+        current.card = anchor.dataset.cardId;
+        current.offset = anchor.getBoundingClientRect().top;
+      }
+    }
+    return current;
   }
 
   async function saveFeedback(id, before, changes) {
@@ -370,7 +379,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   function empty() {
     get("calendar").hidden = true;
     issue = null;
-    const settings = node("a", "primary", "个人设置");
+    const settings = node("a", "empty-settings", "个人设置 →");
     settings.href = "/?settings=1";
     message("还没有日报", settings);
   }
@@ -401,20 +410,24 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     }));
   }
 
-  async function turn(index, restore) {
+  async function turn(index, restore, background = false) {
     const key = ++generation;
-    enter.disabled = get("back-library").disabled = true;
     const day = days[index];
-    dates.value = day;
-    dates.disabled = get("older").disabled = get("newer").disabled = true;
-    tasks?.redraw();
-    get("date").textContent = day.replaceAll("-", ".");
-    get("edition").textContent = "正在读取…";
-    get("filters").hidden = status.hidden = true;
-    stories.replaceChildren();
+    if (!background) {
+      enter.disabled = get("back-library").disabled = true;
+      dates.value = day;
+      dates.disabled = get("older").disabled = get("newer").disabled = true;
+      tasks?.redraw();
+      get("date").textContent = day.replaceAll("-", ".");
+      get("edition").textContent = "正在读取…";
+      get("filters").hidden = status.hidden = true;
+      stories.replaceChildren();
+    }
     try {
       const loaded = await loadIssue(day);
       if (key !== generation) return;
+      // 追加过程中仍可滚动、筛选和翻期，替换前才记录实际在读的卡片。
+      if (background) restore = position();
       [issue, evidence] = loaded;
       if (day === preparedDay) preparedDay = null;
       const counts = new Map();
@@ -430,9 +443,14 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       get("edition").textContent = "星期" + weekday + " · " + issue.cards.length + " 条内容";
       document.title = day + " · 朝闻道日报";
       filter();
-      if (restore) window.scrollTo(0, restore.y);
+      if (restore) {
+        const anchor = restore.card && [...stories.children].find(row => row.dataset.cardId === restore.card);
+        if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - restore.offset);
+        else window.scrollTo(0, restore.y);
+      }
     } catch (error) {
       if (key !== generation) return;
+      if (background) throw error;
       if (day === preparedDay && error.status === 404) {
         // 预备稿正式发布时可能全部排重。继续阅读最近一期，不补搜。
         preparedDay = null;
@@ -475,7 +493,9 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     if (!root.hidden || !days.length || dates.disabled) return;
     get("older").disabled = dates.selectedIndex === days.length - 1;
     get("newer").disabled = dates.selectedIndex === 0;
-    if (!current.day || current.day === day) await turn(dates.selectedIndex, current);
+    if (!current.day || current.day === day) {
+      await turn(dates.selectedIndex, current, !!current.day && issue?.day === day && stories.childElementCount > 0);
+    }
   }
 
   async function view(job, clear) {
@@ -498,6 +518,8 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     }
     const card = [...stories.children].find(row => row.dataset.cardId === job.first_new_card_id);
     if (!card) return false;
+    stories.querySelector(".fresh")?.classList.remove("fresh");
+    card.classList.add("fresh");
     card.tabIndex = -1;
     card.focus({preventScroll:true});
     card.scrollIntoView({block:"start"});
