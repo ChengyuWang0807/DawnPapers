@@ -109,6 +109,7 @@ class SetupService:
         self.token = _id()
         self.epoch = _id()
         self.associated = False
+        self._binding = None
         self.selection = None
         self.operations = {}
         self.lock = Lock()
@@ -130,7 +131,15 @@ class SetupService:
         if os.name == "nt":
             identity += (info.st_ctime_ns,)
         library = store.inspect_library(path) if any(path.iterdir()) else None
+        if library:
+            identity += (library.file_id,)
         return Preview(source, path, identity, library)
+
+    def _check_binding(self, location, identity):
+        # 同一库的副本沿用库编号和字段修订。旧窗口不能把未保存的操作带入替换文件。
+        if self._binding and self._binding[0]["library_epoch"] == location["library_epoch"]:
+            if self._binding != (location, identity):
+                raise SetupError("unavailable", "资料库文件已更换，请恢复原件，或核对副本后重启服务。")
 
     def _location(self):
         config = self.config_dir / "location.json"
@@ -149,6 +158,8 @@ class SetupService:
         path = Path(location["path"])
         if not path.is_absolute() or self._directory(path) != path:
             raise SetupError("unavailable")
+        if self._binding:
+            self._check_binding(location, store.file_id(path / store.DATABASE))
         return location
 
     def _current(self):
@@ -159,6 +170,8 @@ class SetupService:
         library = store.inspect_library(Path(location["path"]))
         if library.library_id != location["library_id"]:
             raise SetupError("unavailable")
+        self._check_binding(location, library.file_id)
+        self._binding = (location, library.file_id)
         return _ready(location, library), location
 
     def _read_lock(self):
@@ -173,8 +186,8 @@ class SetupService:
                 with self._read_lock():
                     state, _ = self._current()
                 return state
-            except (SetupError, *STORAGE_ERRORS):
-                message = ERRORS["unavailable"][1]
+            except (SetupError, *STORAGE_ERRORS) as exc:
+                message = exc.message if isinstance(exc, SetupError) else ERRORS["unavailable"][1]
                 if self.official:
                     try:
                         location = self._location()
@@ -248,6 +261,7 @@ class SetupService:
                     location = self._active_location(epoch)
                     directory = Path(location["path"])
                     with store.open_library(directory) as (db, library):
+                        self._check_binding(location, library.file_id)
                         if library.library_id != location["library_id"]:
                             raise SetupError("unavailable")
                         result = lookup(db, directory, key) if allow_empty or library.issue_days else None
@@ -275,6 +289,7 @@ class SetupService:
                 location = self._active_location(body["library_epoch"])
                 directory = Path(location["path"])
                 with store.open_library(directory) as (db, library):
+                    self._check_binding(location, library.file_id)
                     if library.library_id != location["library_id"]:
                         raise SetupError("unavailable")
                     return export_issues(db, directory, library.issue_days)
@@ -388,11 +403,13 @@ class SetupService:
         location = {"path": str(preview.path), "library_id": library.library_id,
                     "library_epoch": _id()}
         transaction = (store.edit_settings(preview.path, library.library_id, body["changes"],
-                                           library.field_revisions)
+                                           library.field_revisions, expected_file=library.file_id)
                        if "changes" in body else nullcontext(library))
         published = False
         try:
             with transaction as library:
+                if store.file_id(preview.path / store.DATABASE) != library.file_id:
+                    raise store.LibraryMismatch("目标库已变化。")
                 store.save_location(self.config_dir, location, replace=origin is not None)
                 published = True
         except (store.FieldConflict, store.LibraryMismatch) as exc:
@@ -407,6 +424,7 @@ class SetupService:
             raise SetupError("unavailable", "切换未完成，原关联未变，请重新选择资料库。") from exc
         self.epoch = location["library_epoch"]
         self.associated = True
+        self._binding = (location, library.file_id)
         self.selection = None
         return _ready(location, library), location
 
@@ -419,7 +437,8 @@ class SetupService:
             raise SetupError("invalid_input")
         path = Path(location["path"])
         try:
-            library = store.save_settings(path, location["library_id"], changes, expected)
+            library = store.save_settings(path, location["library_id"], changes, expected,
+                                          expected_file=self._binding[1])
         except store.FieldConflict as exc:
             raise SetupError("field_conflict") from exc
         return _ready(location, library)
@@ -432,6 +451,7 @@ class SetupService:
             raise SetupError("stale_library")
         try:
             with store.open_library(Path(location["path"]), writable=not previous) as (db, current):
+                self._check_binding(location, current.file_id)
                 if current.library_id != location["library_id"]:
                     raise SetupError("unavailable")
                 if not current.issue_days:

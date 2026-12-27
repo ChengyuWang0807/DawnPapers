@@ -7,6 +7,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import sqlite3
 import tempfile
@@ -602,6 +603,68 @@ class BackendTests(unittest.TestCase):
             "library_epoch": self.epoch, "pick_id": preview["pick_id"],
         }, 409, "pick_invalid")
         self.assertEqual(self.read(), self.boot)
+
+    def test_existing_preview_rejects_replaced_database_even_with_same_id(self):
+        ready = self.create()
+        target = self.base / "待关联"
+        target.mkdir()
+        store.create_library(target, store.DEFAULTS)
+        db = target / store.DATABASE
+        original = db.read_bytes()
+        for n, edit in enumerate(({}, {"changes": {"append_count": 8}})):
+            _, body = self.select_target(target, f"select-{n}")
+            db.rename(self.base / f"old-{n}")
+            db.write_bytes(original)
+            self.send("/setup/confirm", body | edit, 409, "pick_invalid")
+            self.assertEqual(db.read_bytes(), original)
+            self.assertEqual(self.read(), ready)
+
+    def test_restored_copy_rejects_old_windows_until_restart_or_original_returns(self):
+        self.create()
+        issues, assets = self.sample_issues()
+        reading.install_issues(self.folder, issues, assets)
+        ready = self.read()
+        second = service.SetupService(self.config, None)
+        self.assertEqual(second.bootstrap(), ready)
+        database = self.folder / store.DATABASE
+        original = database.rename(self.base / "原件")
+        shutil.copyfile(original, database)
+        before = database.read_bytes()
+        self.edit(status=503, code="unavailable")
+        self.assertEqual(self.read()["state"], "unavailable")
+        self.send("/exports", {"library_epoch": self.epoch}, 503, "unavailable")
+        self.send("/setup/confirm", self.original, 503, "unavailable")
+        mark = dict(operation_id="save", library_epoch=self.epoch, favorite=True, field_revisions={"favorite": 0})
+        with self.assertRaises(service.SetupError) as error:
+            second.write("feedback", mark, "k-p")
+        self.assertEqual(error.exception.code, "unavailable")
+        self.assertEqual(database.read_bytes(), before)
+        # 新服务从有效的位置文件及逻辑库编号重新识别副本；旧服务仍只接受原文件。
+        restarted = service.SetupService(self.config, None)
+        self.assertEqual(restarted.bootstrap(), ready)
+        self.assertNotEqual(restarted.token, second.token)
+        database.rename(self.base / "副本")
+        original.rename(database)
+        self.assertEqual(self.read(), ready)
+        self.assertEqual(second.bootstrap(), ready)
+        self.assertEqual(restarted.bootstrap()["state"], "unavailable")
+        self.assertTrue(second.write("feedback", mark, "k-p")["favorite"])
+
+    def test_file_replaced_between_settings_check_and_write_transaction(self):
+        self.create()
+        database = self.folder / store.DATABASE
+        before = database.read_bytes()
+        save = store.save_settings
+
+        def replace_then_save(*args, **kwargs):
+            database.rename(self.base / "原件")
+            database.write_bytes(before)
+            return save(*args, **kwargs)
+
+        with patch.object(store, "save_settings", replace_then_save):
+            self.edit(status=503, code="unavailable")
+        self.assertEqual(database.read_bytes(), before)
+        self.assertEqual((self.base / "原件").read_bytes(), before)
 
     def test_static_files_only(self):
         static = self.base / "static"
