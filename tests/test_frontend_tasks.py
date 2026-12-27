@@ -166,6 +166,9 @@ class TaskTests(unittest.TestCase):
           assert(!list.open && !find("#detail .claim") && list.querySelectorAll(".proof-row").length===2,
                  "没有数字也能核对两份依据");
           list.open=true;
+          const notes=list.querySelector("p").textContent;
+          assert(notes.includes("发现渠道　榜单、推荐") && !notes.includes("arXiv") && notes.includes("未独立复现"),
+                 "发现渠道去重，说明论文核验边界");
           assert(list.querySelector('[href$="#page=12"]') && list.innerText.includes("参考机器"),"原页和原文片段");
           list.querySelector("button").click();
           assert($("proof").open && $("proof").querySelector('[href$="#page=1"]'),"复用证据图");
@@ -179,6 +182,9 @@ class TaskTests(unittest.TestCase):
           assert($("detail").open && $("days").value===day && scrollY===y &&
             $("detail").scrollTop===scroll && list.open,"关闭回到进展，不翻期或改筛选");
           $("detail").close();
+          rows[0].querySelector(".expand").click();
+          assert(!find("#detail .proof-list").textContent.includes("原始时间"),"只有公告日期时不补时分");
+          $("detail").close();
           $("sources").value="GitHub Releases"; $("sources").dispatchEvent(new Event("change"));
           assert(!find("#stories .lead"),"仅剩不感兴趣的卡片时不提升为首张");
         """, """
@@ -186,7 +192,7 @@ class TaskTests(unittest.TestCase):
           const previous={...sample.issue,day:"2026-12-22",cards:[{...paper,card_id:"old",title:"旧卡标题"}]};
           ready.issue_days.push(previous.day);
           sample.issue.cards=[{...brief,date_precision:"day"},
-            {...paper,claims:[],follow_up_to:"old",follow_up_day:previous.day},
+            {...paper,claims:[],discovered_via:["arXiv","榜单","榜单","推荐"],follow_up_to:"old",follow_up_day:previous.day},
             {...release,follow_up_to:"unavailable"}];
           sample.issue.feedback={"k-r":{favorite:false,interest:"dismissed"}};
           pdfFiles.add("/assets/pdf-espa?epoch=e1");
@@ -342,6 +348,8 @@ class TaskTests(unittest.TestCase):
                  $("catalog").textContent.includes("发现渠道 榜单") && $("catalog").textContent.includes("未核实") &&
                  !find("#catalog img,#catalog a[href^=javascript]"),"目录与线索安全显示");
           const ranges=document.querySelectorAll("#catalog .credits p");
+          assert($("catalog").textContent.includes("本期最近一次查询截止 2026/12/26 12:50") &&
+                 $("catalog").textContent.includes("覆盖范围和缺口"),"查询截止不代表完整覆盖");
           assert(ranges.length===2 && ["08","12"].every((hour,i)=>
             ranges[i].textContent.includes("查询时段") && ranges[i].textContent.includes("已覆盖") &&
             ranges[i].textContent.split("缺口 ")[1].includes(hour+":15")),"同名渠道分别保留覆盖与缺口");
