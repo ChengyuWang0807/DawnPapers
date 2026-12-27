@@ -1,5 +1,6 @@
-"""首次设置会话。路径只来自本机选择器，页面只持有短期选择凭据。"""
+"""资料库设置与切换。路径只来自本机选择器，页面只持有短期选择凭据。"""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import json
 import os
@@ -17,6 +18,7 @@ ERRORS = {
     "forbidden": (403, "请重新打开本机页面。"),
     "not_found": (404, "未找到该期日报或附件。"),
     "pick_invalid": (409, "目录或选择已变化，请重新选择资料库。"),
+    "picker_busy": (409, "已有文件夹选择窗口，请先完成选择。"),
     "field_conflict": (409, "设置已在另一页面修改，请重新核对。"),
     "operation_conflict": (409, "操作编号已用于其他请求。"),
     "stale_library": (409, "资料库已更换，请刷新。"),
@@ -64,9 +66,10 @@ class Preview:
 
 
 class SetupService:
-    def __init__(self, config_dir, picker):
+    def __init__(self, config_dir, picker, opener=None):
         self.config_dir = Path(config_dir).resolve()
         self.picker = picker
+        self.opener = opener
         self.token = _id()
         self.epoch = _id()
         self.associated = False
@@ -75,11 +78,17 @@ class SetupService:
         self.lock = Lock()
         self.dialog = Lock()
 
-    def _preview(self, source):
+    def _directory(self, source):
         path = source.resolve(strict=True)
+        if not path.is_dir():
+            raise ValueError("请选择文件夹。")
         for protected in (ROOT, self.config_dir):
             if path.is_relative_to(protected) or protected.is_relative_to(path):
                 raise ValueError("程序、配置与资料库不能互相嵌套。")
+        return path
+
+    def _preview(self, source):
+        path = self._directory(source)
         info = path.stat()
         identity = (info.st_dev, info.st_ino)
         if os.name == "nt":
@@ -87,15 +96,14 @@ class SetupService:
         library = store.inspect_library(path) if any(path.iterdir()) else None
         return Preview(source, path, identity, library)
 
-    def _current(self):
+    def _location(self):
         config = self.config_dir / "location.json"
         try:
             config.lstat()
         except FileNotFoundError:
             if self.associated:
                 raise SetupError("unavailable")
-            return {"state": "unconfigured", "library_epoch": self.epoch,
-                    "defaults": store.DEFAULTS}, None
+            return None
         self.associated = True
         location = json.loads(config.read_text(encoding="utf-8"))
         keys = ("library_epoch", "library_id", "path")
@@ -103,10 +111,17 @@ class SetupService:
             raise SetupError("unavailable")
         self.epoch = location["library_epoch"]
         path = Path(location["path"])
-        if not path.is_absolute() or path.resolve(strict=True) != path:
+        if not path.is_absolute() or self._directory(path) != path:
             raise SetupError("unavailable")
-        library = self._preview(path).library
-        if library is None or library.library_id != location["library_id"]:
+        return location
+
+    def _current(self):
+        location = self._location()
+        if location is None:
+            return {"state": "unconfigured", "library_epoch": self.epoch,
+                    "defaults": store.DEFAULTS}, None
+        library = store.inspect_library(Path(location["path"]))
+        if library.library_id != location["library_id"]:
             raise SetupError("unavailable")
         return _ready(location, library), location
 
@@ -119,12 +134,14 @@ class SetupService:
                 return {"state": "unavailable", "library_epoch": self.epoch,
                         "message": ERRORS["unavailable"][1]}
 
-    def read(self, lookup, key):
+    def read(self, lookup, key, epoch):
         with self.lock:
             try:
-                _, location = self._current()
+                location = self._location()
                 if location is None:
                     raise SetupError("unavailable")
+                if location["library_epoch"] != epoch:
+                    raise SetupError("stale_library")
                 directory = Path(location["path"])
                 with store.open_library(directory) as (db, library):
                     if library.library_id != location["library_id"]:
@@ -136,20 +153,37 @@ class SetupService:
             raise SetupError("not_found")
         return result
 
-    def _require(self, epoch, state):
+    def _require(self, epoch, state=None):
         current, location = self._current()
-        if epoch != current["library_epoch"] or current["state"] != state:
+        if epoch != current["library_epoch"] or (state and current["state"] != state):
             raise SetupError("stale_library")
         return current, location
+
+    def open_folder(self, body):
+        if set(body) != {"library_epoch"} or not _valid_id(body["library_epoch"]):
+            raise SetupError("invalid_input")
+        with self.lock:
+            if not self.config_dir.is_dir():
+                raise SetupError("unavailable")
+            with store.write_lock(self.config_dir):
+                _, location = self._require(body["library_epoch"])
+                if not location:
+                    raise SetupError("unavailable")
+                try:
+                    (self.opener or os.startfile)(location["path"])
+                except (AttributeError, OSError) as exc:
+                    raise SetupError("unavailable", "无法打开当前资料库文件夹。") from exc
 
     def pick(self, body):
         if set(body) != {"library_epoch"} or not _valid_id(body["library_epoch"]):
             raise SetupError("invalid_input")
         epoch = body["library_epoch"]
         # 等待原生窗口时仍可刷新页面。一次只允许一个窗口有效。
-        with self.dialog:
+        if not self.dialog.acquire(blocking=False):
+            raise SetupError("picker_busy")
+        try:
             with self.lock:
-                self._require(epoch, "unconfigured")
+                self._require(epoch)
                 self.selection = None
             try:
                 chosen = self.picker()
@@ -159,28 +193,34 @@ class SetupService:
                 return None
             source = Path(chosen)
             with self.lock:
-                self._require(epoch, "unconfigured")
+                _, location = self._require(epoch)
                 try:
                     preview = self._preview(source)
                 except STORAGE_ERRORS:
                     return {"result": "blocked", "display_path": str(source),
                             "message": "请选择独立的空目录或可识别的朝闻道资料库。"}
+                if location and preview.path == Path(location["path"]):
+                    return {"result": "current", "display_path": str(preview.path)}
                 pick_id = _id()
-                self.selection = (pick_id, epoch, preview)
-                result = {"result": "empty", "display_path": str(preview.path), "pick_id": pick_id}
-                if preview.library is not None:
-                    result.update(result="existing", settings=preview.library.settings)
-                return result
+                self.selection = (pick_id, epoch, preview, location)
+                return {"result": "existing" if preview.library else "empty",
+                        "display_path": str(preview.path), "pick_id": pick_id,
+                        "settings": preview.library.settings if preview.library else store.DEFAULTS}
+        finally:
+            self.dialog.release()
 
-    def _confirmation(self, body):
+    def _confirmation(self, body, origin):
         keys = {"pick_id", "library_epoch", "operation_id"}
-        if set(body) not in (keys, keys | {"settings"}) or not _valid_id(body["pick_id"]):
+        if set(body) not in (keys, keys | {"settings"}, keys | {"changes"}) or not _valid_id(body["pick_id"]):
             raise SetupError("invalid_input")
         if not self.selection or self.selection[:2] != (body["pick_id"], body["library_epoch"]):
             raise SetupError("pick_invalid")
         preview = self.selection[2]
+        if origin != self.selection[3]:
+            raise SetupError("stale_library")
         if preview.library:
-            if "settings" in body:
+            if "settings" in body or ("changes" in body and (
+                    not body["changes"] or not store.valid_settings(body["changes"], partial=True))):
                 raise SetupError("invalid_input")
         elif not store.valid_settings(body.get("settings"), partial=True):
             raise SetupError("invalid_input")
@@ -193,8 +233,32 @@ class SetupService:
             raise SetupError("pick_invalid")
         return preview
 
-    def _confirm(self, body):
-        preview = self._confirmation(body)
+    def _restore_location(self, previous, target):
+        """目标事务提交失败。只撤销本次发布，不覆盖其他位置。"""
+        self.selection = None
+        try:
+            config = self.config_dir / "location.json"
+            if json.loads(config.read_text(encoding="utf-8")) != target:
+                raise ValueError("位置已变化。")
+            if previous:
+                store.save_location(self.config_dir, previous, replace=True)
+            else:
+                config.unlink()
+        except STORAGE_ERRORS as exc:
+            try:
+                _, actual = self._current()
+                if actual == target:
+                    message = "当前已关联目标库，设置未保存。请刷新核对。"
+                elif actual == previous:
+                    message = "关联状态未变，设置未保存。请刷新核对。"
+                else:
+                    message = "关联位置已变化，请刷新核对。"
+            except (SetupError, *STORAGE_ERRORS):
+                message = "无法确认当前资料库，请恢复连接后刷新核对。"
+            raise SetupError("unavailable", message) from exc
+
+    def _confirm(self, body, origin):
+        preview = self._confirmation(body, origin)
         library = preview.library
         if library is None:
             try:
@@ -203,7 +267,24 @@ class SetupService:
                 raise SetupError("pick_invalid") from exc
         location = {"path": str(preview.path), "library_id": library.library_id,
                     "library_epoch": _id()}
-        store.save_location(self.config_dir, location)
+        transaction = (store.edit_settings(preview.path, library.library_id, body["changes"],
+                                           library.field_revisions)
+                       if "changes" in body else nullcontext(library))
+        published = False
+        try:
+            with transaction as library:
+                store.save_location(self.config_dir, location, replace=origin is not None)
+                published = True
+        except (store.FieldConflict, store.LibraryMismatch) as exc:
+            self.selection = None
+            raise SetupError("pick_invalid") from exc
+        except STORAGE_ERRORS as exc:
+            if published:
+                self._restore_location(origin, location)
+            if preview.library is None:
+                self.selection = None
+                raise SetupError("unavailable", "新库已建立但未关联，请重新选择该文件夹。") from exc
+            raise SetupError("unavailable", "切换未完成，原关联未变，请重新选择资料库。") from exc
         self.epoch = location["library_epoch"]
         self.associated = True
         self.selection = None
@@ -237,8 +318,8 @@ class SetupService:
                 raise SetupError("invalid_input")
             if not previous and action == "confirm":
                 # 无效预览、输入错误都不创建本机配置目录或锁文件。
-                self._require(epoch, "unconfigured")
-                self._confirmation(body)
+                _, origin = self._require(epoch)
+                self._confirmation(body, origin)
             elif not self.config_dir.is_dir():
                 self._require(epoch, "ready")
             with store.write_lock(self.config_dir):
@@ -248,8 +329,8 @@ class SetupService:
                         raise SetupError("stale_library")
                     return current
                 if action == "confirm":
-                    self._require(epoch, "unconfigured")
-                    result, location = self._confirm(body)
+                    _, origin = self._require(epoch)
+                    result, location = self._confirm(body, origin)
                 else:
                     _, location = self._require(epoch, "ready")
                     result = self._patch(body, location)

@@ -10,7 +10,7 @@ from pathlib import Path
 import socket
 import sqlite3
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -53,10 +53,11 @@ class BackendTests(unittest.TestCase):
         self.folder = self.base / "中文 资料 #1"
         self.folder.mkdir()
         self.picker = Mock(return_value=self.folder)
+        self.opener = Mock()
         self.start()
 
     def start(self):
-        app = web.create_app(config_dir=self.config, picker=self.picker)
+        app = web.create_app(config_dir=self.config, picker=self.picker, opener=self.opener)
         sock = socket.socket()
         self.addCleanup(sock.close)
         sock.bind(("127.0.0.1", 0))
@@ -126,7 +127,8 @@ class BackendTests(unittest.TestCase):
     def creation(self):
         preview = self.pick()
         self.assertEqual(preview["result"], "empty")
-        self.assertEqual(set(preview), {"result", "display_path", "pick_id"})
+        self.assertEqual(set(preview), {"result", "display_path", "pick_id", "settings"})
+        self.assertEqual(preview["settings"], self.data["boot"]["defaults"])
         return self.data["create"] | {"pick_id": preview["pick_id"], "library_epoch": self.epoch}
 
     def create(self):
@@ -141,6 +143,160 @@ class BackendTests(unittest.TestCase):
 
     def edit(self, case="edit", **kwargs):
         return self.send("/settings", self.data[case] | {"library_epoch": self.epoch}, **kwargs)
+
+    def select_target(self, path, op="switch"):
+        self.picker.return_value = path
+        preview = self.pick()
+        return preview, {"pick_id": preview["pick_id"], "library_epoch": self.epoch,
+                         "operation_id": op}
+
+    def test_switch_edit_restart_and_return(self):
+        original = self.create()
+        target = self.base / "B"
+        target.mkdir()
+        other = store.create_library(target, store.DEFAULTS | {"auto_run": False})
+        preview, body = self.select_target(target)
+        self.assertEqual(preview["settings"], other.settings)
+        self.assertEqual(self.read(), original)
+        self.send("/setup/open", {"library_epoch": self.epoch}, 204)
+        self.opener.assert_called_once_with(str(self.folder))
+        body["changes"] = {"directions": [], "research_preference": "B 的偏好"}
+        switched = self.send("/setup/confirm", body)
+        self.assertNotEqual(switched["library_epoch"], self.epoch)
+        self.assertEqual(switched["settings"], other.settings | body["changes"])
+        self.assertEqual(switched["field_revisions"]["directions"], 2)
+        self.assertEqual(self.send("/setup/confirm", body), switched)
+        self.edit(status=409, code="stale_library")
+        self.send("/setup/open", {"library_epoch": self.epoch}, 409, "stale_library")
+        self.opener.assert_called_once()
+        self.start()
+        self.assertEqual(self.boot, switched)
+        _, back = self.select_target(self.folder, "back")
+        restored = self.send("/setup/confirm", back)
+        self.assertNotEqual(restored["library_epoch"], original["library_epoch"])
+        self.assertEqual(restored, original | {"library_epoch": restored["library_epoch"]})
+        self.assertEqual(store.inspect_library(target).settings, switched["settings"])
+
+    def test_switch_empty_current_cancel_and_busy(self):
+        original = self.create()
+        self.assertEqual(self.pick()["result"], "current")
+        target = self.base / "B"
+        target.mkdir()
+        preview, body = self.select_target(target)
+        self.assertEqual(preview["settings"], store.DEFAULTS)
+        self.assertFalse(any(target.iterdir()))
+        entered, release = Event(), Event()
+
+        def dialog():
+            entered.set()
+            release.wait(5)
+
+        self.picker.side_effect = dialog
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.pick, 204)
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(self.pick(409)["code"], "picker_busy")
+            finally:
+                release.set()
+                first.result()
+        self.send("/setup/confirm", body | {"settings": {}}, 409, "pick_invalid")
+        self.assertEqual(self.read(), original)
+        self.picker.side_effect = None
+        _, body = self.select_target(target)
+        switched = self.send("/setup/confirm", body | {"settings": {"append_count": 7}})
+        self.assertEqual(switched["settings"], store.DEFAULTS | {"append_count": 7})
+        self.assertEqual(self.read(), switched)
+
+    def test_switch_recheck_and_open_protection(self):
+        original = self.create()
+        target = self.base / "B"
+        target.mkdir()
+        other = store.create_library(target, store.DEFAULTS)
+        _, body = self.select_target(target)
+        store.save_settings(target, other.library_id, {"notify": False}, {"notify": 1})
+        self.send("/setup/confirm", body | {"changes": {"append_count": 8}}, 409, "pick_invalid")
+        self.assertEqual(self.read(), original)
+        self.assertEqual(store.inspect_library(target).settings, store.DEFAULTS | {"notify": False})
+        request = {"library_epoch": self.epoch}
+        self.send("/setup/open", request | {"path": str(target)}, 422, "invalid_input")
+        self.send("/setup/open", request, 403, "forbidden", **{"X-Session-Token": None})
+        self.folder.rename(self.base / "missing")
+        self.send("/setup/open", request, 503, "unavailable")
+        self.opener.assert_not_called()
+
+    def test_switch_new_location_failure_preserves_both_libraries(self):
+        original = self.create()
+        target = self.base / "empty"
+        target.mkdir()
+        _, body = self.select_target(target)
+        with patch.object(store.os, "replace", side_effect=PermissionError):
+            failure = self.send("/setup/confirm", body | {"settings": {"notify": False}},
+                                503, "unavailable")
+        self.assertIn("重新选择", failure["message"])
+        self.assertEqual(self.read(), original)
+        self.assertFalse(store.inspect_library(target).settings["notify"])
+        preview, retry = self.select_target(target)
+        self.assertEqual(preview["result"], "existing")
+        linked = self.send("/setup/confirm", retry)
+        self.assertFalse(linked["settings"]["notify"])
+        self.assertEqual(self.read(), linked)
+
+    def test_read_epoch_required_once(self):
+        self.create()
+        for method, path in (("GET", "/issues/2026-12-19"), ("GET", "/assets/pdf-espa"),
+                             ("HEAD", "/assets/pdf-espa")):
+            for query in ("", "?epoch=", "?epoch=%20", f"?epoch={self.epoch}&epoch={self.epoch}"):
+                raw, _ = self.request(method, path + query, status=422)
+                if method == "GET":
+                    self.assertEqual(json.loads(raw)["code"], "invalid_input")
+            raw, _ = self.request(method, path + "?epoch=obsolete", status=409)
+            if method == "GET":
+                self.assertEqual(json.loads(raw)["code"], "stale_library")
+
+    def test_switch_rolls_back_on_location_or_commit_failure(self):
+        original = self.create()
+        target = self.base / "B"
+        target.mkdir()
+        other = store.create_library(target, store.DEFAULTS)
+        _, body = self.select_target(target)
+        body["changes"] = {"initial_limit": 4}
+        with patch.object(store.os, "replace", side_effect=PermissionError):
+            self.send("/setup/confirm", body, 503, "unavailable")
+        self.assertEqual(self.read(), original)
+        self.assertEqual(store.inspect_library(target), other)
+        connect = sqlite3.connect
+
+        def deny_commit(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_authorizer(lambda op, name, *_: sqlite3.SQLITE_DENY
+                              if op == sqlite3.SQLITE_TRANSACTION and name == "COMMIT"
+                              else sqlite3.SQLITE_OK)
+            return db
+
+        with patch.object(store.sqlite3, "connect", deny_commit):
+            self.send("/setup/confirm", body, 503, "unavailable")
+        self.assertEqual(self.read(), original)
+        self.assertEqual(store.inspect_library(target), other)
+
+        save = store.save_location
+
+        def fail_restore(config, location, **kwargs):
+            if location["library_epoch"] == self.epoch:
+                raise PermissionError
+            save(config, location, **kwargs)
+
+        _, body = self.select_target(target)
+        with patch.object(store.sqlite3, "connect", deny_commit), patch.object(
+                store, "save_location", fail_restore):
+            error = self.send("/setup/confirm", body | {"changes": {"notify": False}},
+                              503, "unavailable")
+        self.assertIn("已关联目标库", error["message"])
+        self.assertEqual(self.read()["display_path"], str(target))
+        self.assertEqual(store.inspect_library(target), other)
+
+    def read_request(self, method, path, status=200):
+        return self.request(method, path + "?epoch=" + self.epoch, status=status)
 
     def sample_issues(self):
         issue = json.loads(FIXTURE.with_name("reading.json").read_text(encoding="utf-8"))["issue"]
@@ -169,12 +325,12 @@ class BackendTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.boot, updated)
         for issue in issues:
-            raw, _ = self.request("GET", "/issues/" + issue["day"])
+            raw, _ = self.read_request("GET", "/issues/" + issue["day"])
             self.assertEqual(json.loads(raw), issue)
         for key in assets:
-            body, metadata = self.request("HEAD", "/assets/" + key)
+            body, metadata = self.read_request("HEAD", "/assets/" + key)
             self.assertEqual(body, b"")
-            raw, headers = self.request("GET", "/assets/" + key)
+            raw, headers = self.read_request("GET", "/assets/" + key)
             for field in ("Content-Length", "Content-Type"):
                 self.assertEqual(metadata[field], headers[field])
             self.assertEqual(raw, key.encode())
@@ -192,28 +348,28 @@ class BackendTests(unittest.TestCase):
     def test_read_only_empty_unknown_and_wrong_library(self):
         paths = ("/issues/2026-12-19", "/assets/pdf-espa")
         for path in paths:
-            self.request("GET", path, status=503)
+            self.read_request("GET", path, status=503)
         self.create()
         db = self.folder / store.DATABASE
         original = db.read_bytes()
         for path in paths:
-            self.request("GET", path, status=404)
+            self.read_request("GET", path, status=404)
         self.assertEqual(db.read_bytes(), original)
         reading.install_issues(self.folder, *self.sample_issues())
         for path in ("/issues/20261219", "/issues/2026-02-29", "/issues/2026-12-18",
                      "/assets/unknown", "/assets/..%2Fpaper.pdf", "/assets/files/espa/paper.pdf"):
-            raw, _ = self.request("GET", path, status=404)
+            raw, _ = self.read_request("GET", path, status=404)
             self.assertEqual(set(json.loads(raw)), {"code", "message"})
             self.assertNotIn(str(self.base).encode(), raw)
         self.folder.rename(self.base / "removed")
         for path in paths:
-            self.request("GET", path, status=503)
+            self.read_request("GET", path, status=503)
         self.assertFalse(self.folder.exists())
         self.folder.mkdir()
         store.create_library(self.folder, store.DEFAULTS)
         reading.install_issues(self.folder, *self.sample_issues())
         for path in paths:
-            self.request("GET", path, status=503)
+            self.read_request("GET", path, status=503)
 
     def test_install_rollback_and_duplicate_protection(self):
         ready = self.create()
@@ -231,7 +387,7 @@ class BackendTests(unittest.TestCase):
         reading.install_issues(self.folder, issues, assets)
         with self.assertRaises(ValueError):
             reading.install_issues(self.folder, issues, assets)
-        self.assertEqual(json.loads(self.request("GET", "/issues/2026-12-19")[0]), issues[0])
+        self.assertEqual(json.loads(self.read_request("GET", "/issues/2026-12-19")[0]), issues[0])
 
     def test_install_and_read_refuse_unsafe_assets(self):
         self.create()
@@ -245,13 +401,13 @@ class BackendTests(unittest.TestCase):
         reading.install_issues(self.folder, issues, assets)
         pdf = self.folder / assets["pdf-espa"]
         pdf.unlink()
-        self.request("HEAD", "/assets/pdf-espa", status=404)
-        self.request("GET", "/assets/pdf-espa", status=404)
+        self.read_request("HEAD", "/assets/pdf-espa", status=404)
+        self.read_request("GET", "/assets/pdf-espa", status=404)
         os.link(outside, pdf)
-        self.request("GET", "/assets/pdf-espa", status=404)
+        self.read_request("GET", "/assets/pdf-espa", status=404)
         with closing(sqlite3.connect(self.folder / store.DATABASE)) as db, db:
             db.execute("UPDATE assets SET path='../outside.pdf' WHERE asset_id='pdf-espa'")
-        self.request("GET", "/assets/pdf-espa", status=404)
+        self.read_request("GET", "/assets/pdf-espa", status=404)
         self.assertEqual(outside.read_bytes(), b"private")
 
     def test_asset_directory_link_rejected_even_inside_library(self):
@@ -265,8 +421,8 @@ class BackendTests(unittest.TestCase):
             CreateJunction(str(moved), str(original))
         else:
             original.symlink_to(moved, target_is_directory=True)
-        self.request("GET", "/assets/pdf-espa", status=404)
-        self.request("GET", "/assets/img-1", status=404)
+        self.read_request("GET", "/assets/pdf-espa", status=404)
+        self.read_request("GET", "/assets/img-1", status=404)
 
     def test_s1_new_restart_and_clear_preference(self):
         self.assertEqual(self.boot, self.data["boot"] | {"library_epoch": self.epoch})

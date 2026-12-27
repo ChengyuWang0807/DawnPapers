@@ -22,6 +22,10 @@ class FieldConflict(Exception):
     """至少一个待改字段的版本已过期。"""
 
 
+class LibraryMismatch(ValueError):
+    """打开写事务时库身份已变化。"""
+
+
 def valid_settings(values, *, partial=False):
     if not isinstance(values, dict) or not values.keys() <= DEFAULTS.keys():
         return False
@@ -134,20 +138,17 @@ def create_library(directory, settings):
         temp.unlink(missing_ok=True)
 
 
-def save_settings(directory, library_id, changes, expected):
-    path = directory / DATABASE
-    _check_file(path)
-    # rw 禁止在原盘失联时隐式创建空库。校验库编号、版本和更新共用事务。
-    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("BEGIN IMMEDIATE")
-        current = _read(db)
+@contextmanager
+def edit_settings(directory, library_id, changes, expected):
+    """在调用方完成位置发布后才提交；异常退出时由 SQLite 回滚。"""
+    with open_library(directory, writable=True) as (db, current):
         if current.library_id != library_id:
-            raise ValueError("资料库编号不符。")
+            raise LibraryMismatch("资料库编号不符。")
         if any(current.field_revisions[k] != v for k, v in expected.items()):
             raise FieldConflict
         if all(current.settings[k] == v for k, v in changes.items()):
-            return current
+            yield current
+            return
         for key, value in changes.items():
             if current.settings[key] != value:
                 current.settings[key] = value
@@ -156,6 +157,11 @@ def save_settings(directory, library_id, changes, expected):
             json.dumps(current.settings, ensure_ascii=False),
             json.dumps(current.field_revisions), library_id,
         ))
+        yield current
+
+
+def save_settings(directory, library_id, changes, expected):
+    with edit_settings(directory, library_id, changes, expected) as current:
         return current
 
 
@@ -179,11 +185,15 @@ def write_lock(config_dir):
             yield  # 关闭文件时释放锁
 
 
-def save_location(config_dir, location):
+def save_location(config_dir, location, *, replace=False):
     with tempfile.NamedTemporaryFile(dir=config_dir, delete=False) as file:
         temp = Path(file.name)
     try:
         temp.write_text(json.dumps(location, ensure_ascii=False), encoding="utf-8")
-        publish(temp, config_dir / "location.json")
+        target = config_dir / "location.json"
+        if replace:
+            os.replace(temp, target)
+        else:
+            publish(temp, target)
     finally:
         temp.unlink(missing_ok=True)
