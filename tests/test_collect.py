@@ -28,6 +28,42 @@ def fetch(queries=None, cursors=None, cancelled=lambda: False):
 
 
 class CollectTests(unittest.TestCase):
+    def test_offline_daily_scan_advances_only_earliest_contiguous_days(self):
+        from dawn_papers.publication_cache import _advance
+
+        daily = next(iter(collect._sources([])))
+        cursor = {daily.channel: "2026-06-02T08:00:00+08:00"}
+        with patch.object(collect, "_sources", return_value=[daily]), patch.object(net, "get", return_value=b"[]") as get:
+            rows, coverage = fetch(cursors=cursor)
+        self.assertEqual(rows, [])
+        self.assertEqual(len(coverage), 2)
+        days = sorted(call.args[0][-10:] for call in get.call_args_list)
+        self.assertEqual(days, [f"2026-06-{d:02d}" for d in (1, 2, 3, 10, 11, 12)])
+        self.assertEqual(coverage[1]["gaps"], [["2026-06-04T00:00:00+08:00",
+                                                "2026-06-10T00:00:00+08:00"]])
+        progress = {}
+        for report in coverage:
+            _advance(progress, report)
+        self.assertEqual(progress[daily.channel]["end"], "2026-06-04T00:00:00+08:00")
+
+    def test_midnight_is_exclusive_and_future_listings_are_skipped(self):
+        daily = next(iter(collect._sources([])))
+        midnight = NOW.replace(hour=0)
+        future = dict(PAPER, submittedOnDailyAt=midnight.isoformat())
+        with patch.object(net, "get", return_value=json.dumps([{"paper": future}])) as get:
+            rows, report = collect._read(daily, midnight, {}, False, lambda: False)
+        self.assertEqual(get.call_count, 3)
+        self.assertNotIn("2026-06-12", get.call_args_list[0].args[0])
+        self.assertFalse(rows)
+        self.assertEqual(report["status"], "empty")
+
+    def test_revision_without_its_own_time_does_not_reuse_v1_time(self):
+        data = ATOM.replace(b"<updated>2026-06-11T00:00:00Z</updated>", b"")
+        row, = feeds.xml(data, "arXiv")
+        self.assertEqual(row["version"], "v2")
+        self.assertIsNone(row["event_at"])
+        self.assertTrue(row["published_at"])
+
     def test_failure_empty_partial_and_dedup(self):
         def get(url, stop):
             if "daily_papers?date=" in url:

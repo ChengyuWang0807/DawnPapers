@@ -66,7 +66,7 @@ class VerifyTests(unittest.TestCase):
         self.get.side_effect = [
             b'<meta property="og:url" content="https://arxiv.org/abs/2401.12345v2">'
             b'<meta name="citation_title" content="Synthetic Study">'
-            b'<strong>[v1]</strong> Tue, 2 Jan 2024 12:30:00 UTC (20 KB)'
+            b'<strong><a href="/abs/2401.12345v1">[v1]</a></strong> Tue, 2 Jan 2024 12:30:00 UTC (20 KB)'
             b'<strong>[v2]</strong> Mon, 8 Jan 2024 01:02:03 UTC',
             sample_pdf(),
         ]
@@ -74,6 +74,9 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(self.get.call_args.args[0], "https://arxiv.org/pdf/2401.12345v2")
         self.assertEqual(self.paper["published_at"], "2024-01-02T12:30:00+00:00")
         self.assertEqual(self.paper["event_at"], "2024-01-08T01:02:03+00:00")
+        self.assertEqual(self.paper["updated_at"], self.paper["event_at"])
+        self.assertEqual(self.paper["url"], "https://arxiv.org/abs/2401.12345v2")
+        self.assertTrue(all(ref["version"] == "v2" and ref["event_id"] == "e1" for ref in refs))
         self.assertEqual(self.paper["verification"], "verified")
         self.assertEqual(self.paper["version"], "v2")
         self.assertEqual([r["page"] for r in refs], [1, 2])
@@ -86,9 +89,34 @@ class VerifyTests(unittest.TestCase):
                 image.verify()
 
     def test_unknown_revision_date_does_not_fall_back_to_first_publication(self):
-        self.paper.update(version="v2", event_at=None)
+        self.get.return_value = (
+            b'<meta property="og:url" content="https://arxiv.org/abs/2401.12345v2">'
+            b'<meta name="citation_title" content="Synthetic Study">'
+            b'<strong>[v1]</strong> Tue, 2 Jan 2024 12:30:00 UTC')
+        for row in (self.paper, dict(self.paper, version="v2", event_at=None)):
+            self.assertEqual(self.verify(row), ([], {}))
+            self.assertEqual(row["verification"], "pending")
+        self.assertTrue(all("/abs/" in call.args[0] for call in self.get.call_args_list))
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_disagreeing_revision_sources_do_not_download(self):
+        self.get.return_value = (
+            b'<meta property="og:url" content="https://arxiv.org/abs/2401.12345v1">'
+            b'<meta name="citation_title" content="Synthetic Study">'
+            b'<strong>[v1]</strong> Tue, 2 Jan 2024 12:30:00 UTC'
+            b'<strong>[v2]</strong> Mon, 8 Jan 2024 01:02:03 UTC')
         self.assertEqual(self.verify(self.paper), ([], {}))
-        self.get.assert_not_called()
+        self.assertEqual(self.get.call_count, 1)
+
+    def test_versionless_metadata_pins_revision_and_rejects_stale_pdf(self):
+        self.get.side_effect = [
+            b'<meta property="og:url" content="https://arxiv.org/abs/2401.12345">'
+            b'<meta name="citation_title" content="Synthetic Study">'
+            b'<strong>[v3]</strong> Mon, 8 Jan 2024 01:02:03 UTC', sample_pdf("v2")]
+        self.assertEqual(self.verify(self.paper), ([], {}))
+        self.assertTrue(self.get.call_args.args[0].endswith("/pdf/2401.12345v3"))
+        self.assertNotIn("version", self.paper)
+        self.assertEqual(list(self.folder.iterdir()), [])
 
     def test_blog_headline_and_publication_take_priority_over_share_metadata(self):
         row = dict(event_id="g1", material="blog", source_id="Google DeepMind",
@@ -105,6 +133,20 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(row["published_at"], row["event_at"])
         self.assertEqual(row["updated_at"], "2024-01-08T01:02:03+00:00")
         self.assertEqual(self.verify(dict(row, original_title="Unrelated")), ([], {}))
+
+    def test_blog_modified_time_is_not_publication(self):
+        row = dict(event_id="b1", material="blog", source_id="Google DeepMind",
+                   original_title="Example post", url="https://deepmind.google/blog/sample/",
+                   published_at=None, event_at="2024-01-15T00:00:00+00:00")
+        self.get.return_value = (
+            b'<meta property="article:modified_time" content="2024-01-15T00:00:00Z">'
+            b'<main><h1>Example post</h1>Version details without a public release date.</main>')
+        for date in (None, "2024-01-15T00:00:00+00:00", "2024-01-15T08:00:00+08:00"):
+            row["published_at"] = date
+            self.assertTrue(self.verify(row)[0])
+            self.assertIsNone(row["event_at"])
+            self.assertIsNone(row["published_at"])
+            self.assertTrue(row["updated_at"])
 
     def test_invalid_paper_does_not_write(self):
         self.paper["version"] = "v2"
@@ -173,6 +215,19 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(row["event_at"])
         self.assertNotIn("already reset", refs[0]["excerpt"])
 
+    def test_post_requires_exact_author_and_permalink(self):
+        url = "https://x.com/thsottiaux/status/1900000000000000001"
+        row = dict(material="product", source_id="X", event_id="p3", url=url,
+                   external_id=url.split("/")[-1], verification="pending")
+        for link in (url + "9", url.replace("thsottiaux", "other"), "https://x.com/"):
+            self.get.return_value = json.dumps({
+                "url": url, "author_url": "https://x.com/thsottiaux",
+                "html": f'<p>We have reset the Plus plan usage limit.</p><a href="{link}">link</a>',
+            }).encode()
+            self.assertEqual(self.verify(row), ([], {}))
+            self.assertNotIn("phase", row)
+            self.assertEqual(row["verification"], "pending")
+
     def test_completed_plus_future_reset_replaces_aggregator_scope_and_time(self):
         url = "https://x.com/thsottiaux/status/1900000000000000001"
         row = dict(material="product", kind="brief", source_id="X", event_id="p2",
@@ -199,4 +254,9 @@ class VerifyTests(unittest.TestCase):
         refs, _ = self.verify(row)
         self.assertIn(row["version"], self.get.call_args.args[0])
         self.assertIn(row["version"], refs[0]["url"])
-        self.assertEqual(row["event_at"], row["updated_at"])
+        self.assertIsNone(row["event_at"])
+        self.assertIsNone(row.get("published_at"))
+        self.assertEqual(row["updated_at"], "2024-01-08T12:00:00Z")
+        row["published_at"] = "2024-01-06T12:00:00+00:00"
+        self.assertTrue(self.verify(row)[0])
+        self.assertEqual(row["event_at"], row["published_at"])

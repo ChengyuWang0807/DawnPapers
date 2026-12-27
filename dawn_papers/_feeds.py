@@ -27,6 +27,13 @@ def stamp(value):
     return dt.isoformat() if dt.tzinfo else None
 
 
+def publication(value):
+    """日精度只供展示源站日期，不推算小时或使用收录时间。"""
+    if value and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return stamp(value + "T00:00:00Z"), "day"
+    return stamp(value), None
+
+
 def candidate(material, source, key, title, url, excerpt, **extra):
     if not (key and clean(title) and trusted(url)):
         raise ValueError("缺少编号、题名或主出处")
@@ -71,10 +78,11 @@ def models(data):
             continue
         tags = [clean(t, 60) for t in row.get("tags", []) if not t.startswith("region:")][:12]
         updated = stamp(row.get("lastModified"))
+        created, precision = publication(row.get("createdAt"))
         yield candidate("model", "Hugging Face", name, name, "https://huggingface.co/" + name,
                         " ".join(tags), version=row.get("sha"), tags=tags, publisher=name.split("/")[0],
                         heat=int(row.get("likes") or 0), updated_at=updated,
-                        published_at=stamp(row.get("createdAt")), display_name=name.split("/")[-1])
+                        published_at=created, date_precision=precision, display_name=name.split("/")[-1])
 
 
 def projects(data):
@@ -161,12 +169,10 @@ def xml(data, source, repo=None):
             url = item.findtext("link", "").strip().rstrip("/")
             if not trusted(url, BLOGS) or BLOGS[urlsplit(url).netloc] != source:
                 raise ValueError("博客出处异常")
-            raw_date = item.findtext("pubDate", "").strip()
-            day = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date))
-            dt = stamp(raw_date + "T00:00:00Z" if day else raw_date)
+            dt, precision = publication(item.findtext("pubDate", "").strip())
             yield candidate("blog", source, url, item.findtext("title"), url + "/",
                             Text(item.findtext("description", "")).text(), published_at=dt, event_at=dt,
-                            publisher=source.split(" 官")[0], date_precision="day" if day else None)
+                            publisher=source.split(" 官")[0], date_precision=precision)
         return
     if root.tag.split("}")[-1] != "feed" or source in BLOGS.values():
         raise ValueError("订阅格式不匹配")
@@ -178,7 +184,7 @@ def xml(data, source, repo=None):
             identifier = item.findtext("{*}id").rsplit("/", 1)[-1]
             authors = [a.findtext("{*}name") for a in item.findall("{*}author")]
             yield paper(identifier, title, item.findtext("{*}summary"), authors, published_at=published,
-                        event_at=updated or published, updated_at=updated)
+                        event_at=updated or (published if identifier.endswith("v1") else None), updated_at=updated)
             continue
         url = item.find("{*}link").get("href")
         body = Text(item.findtext("{*}content", "")).text()
