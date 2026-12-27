@@ -249,6 +249,71 @@ class PipelineTests(TempLibrary):
         self.assertEqual(self.fetcher.call_args.kwargs["queries"],
                          ["检索增强生成", "retrieval augmented generation"])
 
+    def test_optional_paper_topic_matches_third_english_alias(self):
+        self.save(directions=[])
+        paper = dict(batch(1, material="paper")[0], original_title="Neural ad ranking")
+        self.fetcher.return_value = ([paper], [report()])
+        result = self.manager.submit(self.request("topic", "append"), topic="搜广推论文",
+                                     batch=1, wait=True)
+        self.assertEqual(result["saved"], 1)
+        self.assertEqual(self.issue()["cards"][0]["source_id"], "arXiv")
+        self.assertLessEqual(len(self.fetcher.call_args.kwargs["queries"]), 3)
+
+    def test_two_valid_alternates_are_written_in_one_batch(self):
+        self.save(initial_limit=2)
+
+        def select(prompt, schema, **options):
+            result, usage = model(prompt, schema)
+            if "selected" in result:
+                data = json.loads(next(s for s in prompt.splitlines() if s.startswith('{"')))
+                keys = [x["event_id"] for x in data["candidates"]]
+                result["alternates"] = keys[2:4]
+            return result, usage
+
+        self.model.side_effect = select
+        def two_good(row, folder, **options):
+            if self.verify.call_count < 3:
+                raise ValueError("无原文")
+            return verify(row, folder)
+        self.verify.side_effect = two_good
+        result = self.generate(batch(4))
+        self.assertEqual(result["saved"], 2)
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_old_paper_requires_a_new_verified_revision(self):
+        self.save(initial_limit=1)
+        recent = (self.clock - timedelta(hours=3)).isoformat()
+        old = (self.clock - timedelta(days=65)).isoformat()
+        paper = dict(batch(1, material="paper")[0], event_at=None, published_at=old,
+                     listed_at=recent, version=None)
+        for version in ("v1", "v2"):
+            def revision(row, folder, **options):
+                refs, files = verify(row, folder)
+                row["version"] = refs[0]["version"] = version
+                row["event_at"] = recent if version == "v2" else old
+                return refs, files
+            self.verify.side_effect = revision
+            self.fetcher.return_value = ([paper], [report()])
+            result = self.manager.submit(self.request("paper-" + version), wait=True)
+            self.assertEqual(result["saved"], int(version == "v2"))
+        self.assertEqual(self.issue()["cards"][0]["version"], "v2")
+
+    def test_retry_after_commit_before_export_has_no_extra_model_or_fetch(self):
+        self.save(initial_limit=1)
+        self.generate(batch(10))
+        path = self.folder / "reports" / (self.day + ".html")
+        old = path.read_bytes()
+        with patch.object(self.manager, "export", side_effect=RuntimeError("意外中断")):
+            failed = self.append(count=2)
+        self.assertEqual((failed["status"], failed["saved"]), ("failed", 2))
+        self.assertEqual(path.read_bytes(), old)
+        calls = (self.model.call_count, self.fetcher.call_count)
+        result = self.control(failed["job_id"])
+        self.assertEqual((result["status"], result["saved"]), ("done", 2))
+        self.assertEqual((self.model.call_count, self.fetcher.call_count), calls)
+        self.assertEqual(len(list(self.folder.rglob("summary.md"))), 3)
+        self.assertEqual(path.read_text("utf-8").count("<article "), 3)
+
     def test_first_scan_and_weekly_recheck_keep_partial_window(self):
         self.save(initial_limit=1)
         self.fetcher.return_value = (batch(7), [dict(report(), channel="HF Papers 日榜")])

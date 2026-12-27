@@ -56,9 +56,11 @@ def _queries(context):
     return [phrases[d] for d in dict.fromkeys(recent + enabled) if d in enabled and d in phrases][:3]
 
 
-def _eligible(item, now):
-    # 新榜单再次提到旧作，不自动当成新事件。无日期的仓库只能标收录日。
+def _eligible(item, now, *, pending=False):
+    # 榜单时间只用于允许候选进核验。出版时一律用原文的实际版本时间。
     stamp = _time(item)
+    if pending and item.get("material") == "paper" and not item.get("version"):
+        stamp = item.get("listed_at") or item.get("updated_at") or stamp
     if not stamp:
         return True
     try:
@@ -111,11 +113,13 @@ class Editor:
             rows = publication.pool(db, self.day, used=snap["used"])
             self.used = set(snap["used"])
             self.previous_times = snap["previous_times"]
-            self.pool = [row for row in rows if _eligible(row, task.clock()) and not _older(row, self.previous_times)]
+            self.pool = [row for row in rows if _eligible(row, task.clock(), pending=True)
+                         and not _older(row, self.previous_times)]
             terms, paper_only = [""], False
             if task.job["topic"]:
-                from .lookup import _queries as public_queries
+                from .lookup import _queries as public_queries, local_phrases
                 terms, paper_only = public_queries(task.job["topic"])
+                terms = local_phrases(terms)
             if paper_only:
                 self.pool = [row for row in self.pool if row["material"] == "paper"]
             self.cursors = snap["cursors"]
@@ -352,16 +356,19 @@ class Editor:
             items.append(dict(item, direction=chosen.get("direction") or item["direction"]))
         self.attempted.update(by_id)
         self.compose(items)
-        for key in result.get("alternates", []):
-            if self.model_failed or not task.remaining:
-                break
-            if key in by_id:
-                self.compose([by_id[key]])
+        if task.remaining and not self.model_failed:
+            # compose 在每一批前重算缺额，一起写入已核验的候补。
+            self.compose([by_id[key] for key in result.get("alternates", []) if key in by_id])
         self.read()
 
     def run(self):
         task = self.task
         self.read()
+        if task.job["attempt"] > 1 and self.original and not self.draft:
+            # 上次也许在数据库提交后、写入离线副本前退出。补导不再调用模型。
+            self.export()
+            if not task.remaining and (task.job["saved"] or task.job["briefs"]):
+                return "done", "已核对上次保存的内容及离线副本。"
         task.update(found=len(self.seen))
         if not self.append:
             self.scan([])
