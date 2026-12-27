@@ -50,9 +50,11 @@ def norm(text):
 
 
 def _contains(text, term):
+    if term not in text:
+        return False
     if term.isascii():
         return re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", text) is not None
-    return term in text
+    return True
 
 
 def _topics(text):
@@ -120,24 +122,29 @@ def _matches(phrase, text, labels):
     return bool(terms) and terms <= _terms(text)
 
 
+_PREFERENCE = re.compile(
+    r"(?:(?:我|请|帮我|也|但|先|希望|近期|最近|目前|当前|暂时|重点|尽量)\s*){0,4}"
+    r"(?:(?P<exclude>不看(?!好)|不想看|不要看|不要推荐|别推荐|排除)"
+    r"|(?P<less>想少看|少看|少推荐|不(?:太)?喜欢|不(?:太)?感兴趣|不太想看)"
+    r"|(?P<like>优先看|想看|关注|喜欢|看))"
+)
+
+
 def _preferences(value):
     parts = {"exclude": [], "less": [], "like": []}
-    mode = "like"
-    for phrase in re.split(r"([，,。；;\n、])", value[:1000]):
-        if phrase in ("，", ",", "。", "；", ";", "\n"):
-            mode = "like"
-            continue
-        match = re.match(r"\s*(?:近期|最近|目前|当前)?(?:重点)?"
-                         r"(不看|不要推荐|排除|少看|尽量少看|少推荐|优先看|关注|喜欢|看)?\s*(.*)", phrase)
-        prefix, phrase = match.groups()
-        if prefix:
-            if prefix in ("不看", "不要推荐", "排除"):
-                mode = "exclude"
-            else:
-                mode = "less" if "少" in prefix else "like"
-        if phrase and phrase != "、":
-            subject = re.sub(r"(相关)?(的)?(论文|文章|项目|内容)$", "", phrase.strip(" ：:"))
-            parts[mode].append(subject or phrase)
+    for clause in re.split(r"[，,。；;！？!?\n]", value[:1000]):
+        mode = "like"
+        clause = re.sub(r"^(?:我)?对(.+?)不(?:太)?感兴趣$", r"少看\1", clause.strip())
+        # 顿号延续上一个明确意向。逗号、句号等重新起句，不把排除扩散到下一句。
+        for phrase in clause.split("、"):
+            phrase = phrase.strip()
+            match = _PREFERENCE.match(phrase)
+            if match:
+                mode = match.lastgroup
+                phrase = phrase[match.end():].strip(" ：:")
+            if phrase:
+                subject = re.sub(r"(相关)?(的)?(论文|文章|项目|内容)$", "", phrase)
+                parts[mode].append(subject or phrase)
     return parts
 
 
@@ -159,21 +166,55 @@ def _name(item):
                     ("original_title", "title", "display_name", "product"))
 
 
-def rank(candidates, context):
-    """返回新的候选列表，不截断。关闭方向只允许本次明确主题跨越。"""
+def _scope(context):
     topic = (context.get("topic") or "").strip()
     # 仅使用调用方为本次明确主题生成的同义词，选择和写卡复查时沿用相同范围。
     aliases = context.get("topic_aliases")
     topics = [topic] if topic else []
     if topic and isinstance(aliases, (list, tuple)):
         topics.extend(a.strip() for a in aliases if isinstance(a, str) and a.strip())
-    enabled = context.get("directions", DIRECTIONS)
     prefs = _preferences(context.get("research_preference") or "")
     # 本次主题的同义词同样适用该主题已有的偏好，不能绕过“不看”。
     if len(topics) > 1:
         for phrases in prefs.values():
             if any(norm(s) == norm(topic) for s in phrases):
                 phrases.extend(topics[1:])
+    return topics, prefs
+
+
+def _primary(focus, contributions, tags, direction):
+    # 排除只查主要贡献，不因举例、数据集或对照项过滤全文。
+    primary = {label for d, label in contributions + _topics(norm(" ".join(tags))) if d == direction}
+    if _SPOOF.search(focus):
+        primary.discard("语音合成")
+    focus += " " + norm(direction) + (" ai for ai" if "AI for AI" in tags else "")
+    return focus, primary
+
+
+def _matches_primary(terms, focus, primary):
+    for term in terms:
+        # 单字限定词不能在分词时丢失，避免把“纯量化”扩展成所有量化工作。
+        if term.startswith("纯") and norm(term) not in focus:
+            continue
+        # TTS 的主标签已经是“语音合成”，不再额外要求标题中还有“语音”。
+        if term in primary or _matches(term, focus, primary):
+            return True
+    return False
+
+
+def excluded_after_change(item, direction, context):
+    _, prefs = _scope(context)
+    if not prefs["exclude"]:
+        return False
+    focus = _focus(norm(source_text(_name(item))))
+    focus, primary = _primary(focus, _topics(focus), item.get("tags") or [], direction)
+    return _matches_primary(prefs["exclude"], focus, primary)
+
+
+def rank(candidates, context):
+    """返回新的候选列表，不截断。关闭方向只允许本次明确主题跨越。"""
+    topics, prefs = _scope(context)
+    enabled = context.get("directions", DIRECTIONS)
     day = context.get("day")
     signals = []
     for i, row in enumerate(recent(context)):
@@ -205,19 +246,15 @@ def rank(candidates, context):
             votes = Counter(d for d, _ in (contributions or main) * 3 + hints)
             direction = votes.most_common(1)[0][0] if votes else (
                 "模型架构" if item.get("material") == "model" else "AI Infra")
-        if not topic and direction not in enabled:
+        if not topics and direction not in enabled:
             continue
         key_text = norm(title + " " + direction + " " + " ".join(tags))
         labels = {label for _, label in main + hints} | {direction}
         text = key_text + " " + excerpt
         if topics and not any(_matches(term, text, labels) for term in topics):
             continue
-        # 排除只查主要贡献，不因举例、数据集或对照项过滤全文。
-        primary = {label for d, label in contributions + _topics(norm(" ".join(tags))) if d == direction}
-        if _SPOOF.search(focus):
-            primary.discard("语音合成")
-        focus += " " + norm(direction) + (" ai for ai" if "AI for AI" in tags else "")
-        if any(_matches(term, focus, primary) for term in prefs["exclude"]):
+        focus, primary = _primary(focus, contributions, tags, direction)
+        if _matches_primary(prefs["exclude"], focus, primary):
             continue
         tagged = list(dict.fromkeys(tags + [label for _, label in contributions]))[:8]
         candidate = dict(item, direction=direction, tags=tagged or [direction])
@@ -231,7 +268,7 @@ def rank(candidates, context):
         score = max(-2, min(2, affinity)) + popularity + 1 / (1 + age)
         if any(_matches(term, text, labels) for term in prefs["like"]):
             score += 5
-        if any(_matches(term, focus, primary) for term in prefs["less"]):
+        if _matches_primary(prefs["less"], focus, primary):
             score -= 5
         verified = bool(item.get("evidence"))
         tier = (verified and bool(item.get("written")), verified)

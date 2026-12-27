@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from .ai_cli import InvalidResult
-from .ai_rank import DIRECTIONS, source_text
+from .ai_rank import DIRECTIONS, excluded_after_change, source_text
 
 
 def require(condition):
@@ -91,6 +91,8 @@ def direction(value, item, context):
     require(value in context.get("directions", DIRECTIONS) or (context.get("topic") or "").strip())
     if item.get("kind") == "brief":
         require(value == "AI 产品")
+    if value != item.get("direction"):
+        require(not excluded_after_change(item, value, context))
     return value
 
 
