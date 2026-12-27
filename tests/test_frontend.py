@@ -37,7 +37,9 @@ def page(folder, scenario, *, startup="", query="?settings=1"):
                             library.replace("export ", "") +
                             "\nreturn { " + library_exports + " }; })();")
     reader = reader.replace('import { taskPanel, timeLabel, coverageLabel } from "./tasks.js";', tasks)
-    script = script.replace('import { scheduleLabel } from "./tasks.js";', "")
+    script = script.replace('import { timeLabel } from "./tasks.js";', "")
+    script = script.replace('import { scheduleEditor } from "./schedule.js";',
+                            (STATIC / "schedule.js").read_text(encoding="utf-8"))
     script = script.replace('import { openReader } from "./reader.js";', reader)
     for name in ("setup.css", "reader.css", "library.css", "masthead.png", "sunrise.png"):
         shutil.copyfile(STATIC / name, folder / name)
