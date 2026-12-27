@@ -40,16 +40,18 @@ def register(commands):
     local.add_argument("--pdf", action="store_true")
     local.add_argument("--page", type=int, default=1)
     for name, description in [("lookup", "按主题公开检索，不写库"), ("append", "只给今天追加内容")]:
-        p = commands.add_parser(name, help=description)
+        p = commands.add_parser(name, help=description, allow_abbrev=False)
         if name == "lookup":
             p.add_argument("topic")
         else:
-            p.add_argument("--topic", default="", help="本次临时主题，可以跨方向")
+            p.add_argument("--topic", help="本次临时主题，可以跨方向")
         p.add_argument("--count", type=_number, default=5 if name == "lookup" else None)
-    legacy = commands.add_parser("import-feedback", help="预览旧试刊标记，仅 --apply 写入同编号未标记字段")
+    legacy = commands.add_parser("import-feedback", allow_abbrev=False,
+                                 help="预览旧试刊标记，仅 --apply 写入同编号未标记字段")
     legacy.add_argument("file", type=Path)
     legacy.add_argument("--apply", action="store_true")
-    preference = commands.add_parser("preference", help="查看、设置或清空本库长期研究偏好")
+    preference = commands.add_parser("preference", allow_abbrev=False,
+                                     help="查看、设置或清空本库长期研究偏好")
     changes = preference.add_mutually_exclusive_group()
     changes.add_argument("--set", metavar="TEXT", help="明确替换本库长期偏好，- 从标准输入读取")
     changes.add_argument("--clear", action="store_true")
@@ -162,9 +164,17 @@ def execute(args):
     if cmd in ("cancel", "retry"):
         return manager.control(args.job_id, cmd, request, wait=True)
     if cmd in ("generate", "append"):
+        topic = getattr(args, "topic", None)
+        if topic is not None:
+            # 无效追加不能触发已有草稿的正式发布。
+            from .lookup import _queries
+            try:
+                _queries(topic)
+            except ValueError as exc:
+                raise service.SetupError("invalid_input", "请用简短的公开主题词进行追加。") from exc
         manager.release(epoch)
         status = manager.status(epoch)
         request.update(action=cmd, day=status["today"], revision=status["revision"])
-        return manager.submit(request, topic=getattr(args, "topic", ""),
+        return manager.submit(request, topic=topic or "",
                               batch=getattr(args, "count", None), wait=True)
     raise service.SetupError("invalid_input")
