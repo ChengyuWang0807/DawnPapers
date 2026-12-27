@@ -121,10 +121,20 @@ def _message(exc):
     return "来源格式异常或响应不完整"
 
 
-def _read(feed, now, cursors, targeted, stop):
-    start = _start(feed, now, cursors)
+def _windows(feed, now, cursors):
+    if feed.channel == "HF Papers 日榜":
+        start = _start(feed, now, cursors)
+        # 久未运行时，前段接续已确认游标，后段查近期，仍最多访问六个榜单。
+        split = start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=3)
+        if now > split + timedelta(days=3):
+            return [(start, split), (split, now)]
+    return [None]
+
+
+def _read(feed, now, cursors, targeted, stop, window=None):
+    start, until = window or (_start(feed, now, cursors), now)
     daily = feed.channel == "HF Papers 日榜"
-    requested = [start.isoformat(), now.isoformat()]
+    requested = [start.isoformat(), until.isoformat()]
     result = dict(channel=feed.channel, source_id=feed.source, requested=requested,
                   covered=None, gaps=[], count=0, status="failed")
     rows = []
@@ -134,8 +144,9 @@ def _read(feed, now, cursors, targeted, stop):
         # 榜单按自然日分批取，停机较久时保留未查区间。
         dates = feed.pages
         if daily:
-            dates = [(now.date() - timedelta(days=i)).isoformat()
-                     for i in range(min((now.date() - start.date()).days + 1, 6))]
+            last_day = (until - timedelta(microseconds=1)).date()
+            dates = [(last_day - timedelta(days=i)).isoformat()
+                     for i in range(min((last_day - start.date()).days + 1, 3 if window else 6))]
         failures = []
         for date in dates:
             net.check(stop)
@@ -159,6 +170,10 @@ def _read(feed, now, cursors, targeted, stop):
                 if feed.channel == "回查 · HF Papers 月榜":
                     dt = row.get("listed_at") or row.get("published_at")
                 if daily:
+                    # 日榜按榜单日期补查。投稿时间和上榜时间不能位于本次采集之后。
+                    if any(row.get(k) and datetime.fromisoformat(row[k]) >= now
+                           for k in ("listed_at", "published_at")):
+                        continue
                     row["list_day"] = date
                 elif not targeted:
                     if dt:
@@ -185,6 +200,10 @@ def _read(feed, now, cursors, targeted, stop):
             result.update(status="partial", gaps=[requested], message=feed.limited)
         elif feed.snapshot:
             result.update(status="complete" if rows else "empty", message="仅本次查询快照，不推进连续覆盖")
+        elif daily and dates[-1] > start.date().isoformat():
+            recent = datetime.fromisoformat(dates[-1]).replace(tzinfo=now.tzinfo)
+            result.update(status="partial", gaps=[[requested[0], recent.isoformat()]],
+                          message="已查近期榜单，下次从断点继续补查")
         elif (daily and dates[-1] <= start.date().isoformat()) or (
                 not missing_date and oldest and oldest <= start):
             result.update(status="complete" if rows else "empty", covered=requested)
@@ -251,8 +270,9 @@ def _scan(sources, now, cursors, targeted, progress, cancelled, concurrency, bud
 
     results = {}
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        futures = {pool.submit(_read, f, now, cursors or {}, targeted, stop): i
-                   for i, f in enumerate(sources)}
+        jobs = [(feed, window) for feed in sources for window in _windows(feed, now, cursors or {})]
+        futures = {pool.submit(_read, f, now, cursors or {}, targeted, stop, window): i
+                   for i, (f, window) in enumerate(jobs)}
         for future in as_completed(futures):
             if cancelled():
                 for task in futures:

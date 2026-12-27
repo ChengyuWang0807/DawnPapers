@@ -33,29 +33,36 @@ def _paper_version(candidate, cancelled):
     if not match or match[1] != key or candidate["source_id"] != "arXiv":
         raise ValueError("论文编号与链接不一致")
     version = candidate.get("version") or match[2]
-    dates = {}
-    if version:
-        if not re.fullmatch(r"v[1-9]\d*", version) or match[2] and match[2] != version:
-            raise ValueError("论文版本与链接不一致")
-    else:
-        # 聚合日榜不声明修订号，先从论文页锁定版本再下载，不能默认 v1。
+    if version and (not re.fullmatch(r"v[1-9]\d{0,5}", version) or match[2] and match[2] != version):
+        raise ValueError("论文版本与链接不一致")
+
+    published = candidate.get("published_at")
+    revised = candidate.get("updated_at") or candidate.get("event_at")
+    if version == "v1":
+        revised = published or revised
+    if not version or not revised:
+        # 无版本榜单的日期不是当前修订日期。旧版本的 [vN] 在页面中带 a 链接。
         html = net.get(url, cancelled).decode()
         meta = net.Text(html).meta
         actual = re.fullmatch(r"https://arxiv\.org/abs/" + feeds.ARXIV, meta.get("og:url", ""))
-        if (not actual or actual[1] != key or not actual[2] or
+        if (not actual or actual[1] != key or
                 _normal(meta.get("citation_title", "")) != _normal(candidate["original_title"])):
             raise ValueError("未能核对论文题名或版本")
-        version = actual[2]
-        history = dict(re.findall(r"\[(v\d+)\]</strong>\s*([^<()]+? UTC)", html))
-        if version in history:
-            dates["event_at"] = feeds.stamp(history[version])
-        if "v1" in history:
-            dates["published_at"] = feeds.stamp(history["v1"])
-    dates.setdefault("event_at", candidate.get("event_at") or candidate.get("updated_at"))
-    if version == "v1":
-        dates["event_at"] = dates["event_at"] or dates.get("published_at") or candidate.get("published_at")
-    if not dates["event_at"]:
+        history = dict(re.findall(
+            r"\[(v[1-9]\d{0,5})\]\s*(?:</a>\s*)?</strong>\s*([^<()]{1,64}? UTC)", html))
+        latest = max(history, key=lambda v: int(v[1:]), default=None)
+        current = actual[2] or latest
+        if (not current or (version and version != current)
+                or (not version and latest and current != latest)):
+            raise ValueError("修订号与原文不一致")
+        version = current
+        revised = feeds.stamp(history.get(version))
+        published = feeds.stamp(history.get("v1"))
+    if not revised or not datetime.fromisoformat(revised).tzinfo:
         raise ValueError("缺少该修订的原始时间")
+    if published and datetime.fromisoformat(published) > datetime.fromisoformat(revised):
+        raise ValueError("修订早于首次发表")
+    dates = dict(event_at=revised, updated_at=revised, published_at=published)
     return key + version, version, dates
 
 
@@ -170,8 +177,11 @@ def _post(candidate, cancelled):
     if not re.fullmatch(r"https://(?:twitter|x)\.com/" + match[1], data["author_url"], re.I):
         raise ValueError("发布者不一致")
     body = data["html"]
-    if (data.get("url") != url or f"/status/{match[2]}" not in body
-            or not 17 <= len(match[2]) <= 19):
+    canonical = re.compile(r"https://(?:twitter|x)\.com/" + match[1] + "/status/" + match[2]
+                           + r"(?:\?[^\"'\s<>]*)?", re.I)
+    links = re.findall(r"""<a\b[^>]*?\bhref=["']([^"']+)["']""", body, re.I)
+    if (not canonical.fullmatch(data.get("url", "")) or not 17 <= len(match[2]) <= 19
+            or not links or not canonical.fullmatch(links[-1])):
         raise ValueError("原帖不一致")
     text = net.Text(body, lambda t, a: t == "p").text()
     # 只认原帖明确陈述的动作。预告到点不能自动转为兑现。
@@ -244,10 +254,16 @@ def _web(candidate, cancelled):
                          title != _normal(net.Text(html, lambda t, a: t == "h1").text())):
             raise ValueError("官方题名不匹配")
         # DeepMind 的 RSS pubDate 有时对应最后修订时间。
-        published = feeds.stamp(page.meta.get("article:published_time")) or candidate.get("published_at")
-        if published:
-            changes.update(event_at=published, published_at=published)
+        published, precision = feeds.publication(page.meta.get("article:published_time"))
         modified = feeds.stamp(page.meta.get("article:modified_time"))
+        listed = candidate.get("published_at")
+        if not published and listed and (
+                not modified or datetime.fromisoformat(listed) != datetime.fromisoformat(modified)):
+            published = listed
+            precision = candidate.get("date_precision")
+        changes.update(event_at=published, published_at=published)
+        if precision or candidate.get("date_precision"):
+            changes["date_precision"] = precision
         if modified:
             changes["updated_at"] = modified
         text = page.text()
@@ -262,7 +278,8 @@ def _web(candidate, cancelled):
             raise ValueError("模型卡无效")
         text = net.Text(raw).text()
         url += "/blob/" + version + "/README.md"
-        changes["event_at"] = candidate.get("updated_at") or candidate.get("published_at")
+        # 仓库最后一次提交仅作修订线索，不据此声称模型发布。
+        changes["event_at"] = candidate.get("published_at")
     elif material == "project" and source == "GitHub":
         if host != "github.com" or not re.fullmatch("/" + feeds.REPO, path):
             raise ValueError("仓库路径异常")
@@ -336,6 +353,8 @@ def verify(candidate, folder, *, cancelled):
         if candidate.get("version"):
             ref["version"] = candidate["version"]
         candidate.update(changes, verification="verified", excerpt=text)
+        if not candidate.get("date_precision"):
+            candidate.pop("date_precision", None)
         return [ref], {}
     except (OSError, HTTPException, KeyError, TypeError, ValueError, RuntimeError, OverflowError):
         return [], {}
