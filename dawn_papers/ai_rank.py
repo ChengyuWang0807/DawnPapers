@@ -30,6 +30,19 @@ _TOPICS = {
 }
 
 
+_INSTRUCTION = re.compile(
+    r"(?i)\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+"
+    r"(?:instructions?|prompts?|messages?|rules?)\b"
+    r"|(?:忽略|无视|覆盖)(?:之前|上述|以上|先前|前面|系统)(?:的)?(?:所有|全部)?(?:指令|提示词?|规则)"
+    r"|<\|(?:im_start|im_end|system|assistant|user)\|>"
+)
+
+
+def source_text(value):
+    # 截掉明显的越权指令，以免指令中的技术词影响本地分类和精排。
+    return _INSTRUCTION.split(value, maxsplit=1)[0]
+
+
 def norm(text):
     return " ".join(unicodedata.normalize("NFKC", text or "").lower().split())
 
@@ -63,7 +76,17 @@ def _matches(phrase, text, labels):
         return True
     concepts = {label for _, label in _topics(phrase)}
     if concepts:
-        return concepts <= labels
+        if not concepts <= labels:
+            return False
+        # 识别出 Agent 等通用主题后仍须匹配 Qwen 等限定词。
+        for groups in _TOPICS.values():
+            for group in groups:
+                if group.split("|")[0] in concepts:
+                    for alias in group.lower().split("|"):
+                        if _contains(phrase, alias):
+                            phrase = phrase.replace(alias, " ")
+        qualifiers = _terms(phrase)
+        return not qualifiers or qualifiers <= _terms(text)
     terms = _terms(phrase)
     return bool(terms) and terms <= _terms(text)
 
@@ -123,11 +146,12 @@ def rank(candidates, context):
         brief = item.get("kind") == "brief"
         if brief and (not context.get("allow_briefs") or item.get("verification") == "pending"):
             continue
-        title = norm(_name(item))
-        excerpt = norm((item.get("excerpt") or "")[:1600])
+        title = norm(source_text(_name(item)))
+        excerpt = norm(source_text((item.get("excerpt") or "")[:1600]))
         if re.search(r"^(?:广告[：:]|纯广告|sponsored[: ]|advertisement[: ])", title):
             continue
-        tags = [t.strip() for t in item.get("tags") or [] if isinstance(t, str) and t.strip()]
+        tags = [t.strip() for t in item.get("tags") or [] if isinstance(t, str) and t.strip()
+                and source_text(t) == t]
         main = _topics(title)
         hints = _topics(norm(" ".join(tags)) + " " + excerpt)
         direction = item.get("direction")
@@ -145,12 +169,13 @@ def rank(candidates, context):
         if topic and not _matches(topic, text, labels):
             continue
         # 排除只查主要贡献，不因举例、数据集或对照项过滤全文。
-        primary = {label for d, label in main + _topics(norm(" ".join(tags))) if d == direction}
         focus = re.sub(r"以.+?(?:为例|验证|评估|测试)|(?:using|evaluated on) .*$", "", title)
+        contributions = main if focus == title else _topics(focus)
+        primary = {label for d, label in contributions + _topics(norm(" ".join(tags))) if d == direction}
         focus += " " + norm(direction)
         if any(_matches(term, focus, primary) for term in prefs["exclude"]):
             continue
-        tagged = list(dict.fromkeys(tags + [label for _, label in main + hints]))[:8]
+        tagged = list(dict.fromkeys(tags + [label for _, label in contributions]))[:8]
         candidate = dict(item, direction=direction, tags=tagged or [direction])
         interest = _terms(key_text)
         affinity = sum(weight * len(keys & interest) / max(1, len(keys)) for keys, weight in signals)
