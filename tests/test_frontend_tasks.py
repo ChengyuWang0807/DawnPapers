@@ -541,6 +541,44 @@ class TaskTests(unittest.TestCase):
           assert($("sources").value==="arXiv" && taskCalls.length===1,"返回仍在原筛选且未启动采集");
         """, 'taskReplies.push({...state,today:"2026-12-27",revision:0});', width=520)
 
+    def test_midnight_open_issue_can_generate_today_without_old_options(self):
+        self.run_reader("""
+          const options=$("append-options");
+          options.open=true; await settle();
+          input("once-count","16"); input("once-topic","https://example.org");
+          options.open=false; await settle();
+          assert($("append-form").checkValidity() && !$("once-count").value && !$("once-topic").value,
+                 "收起后恢复默认，清除验证错误");
+          options.open=true; await settle();
+          input("once-count","1"); input("once-topic","Codex 额度重置");
+          assert($("append").textContent.includes("短讯"),"重置短讯按钮");
+          const tomorrow="2026-12-27";
+          const current={...state,today:tomorrow,revision:0};
+          assert(delay>=5000 && delay<=6000,"不等五分钟轮询，零点回读");
+          now+=7000;
+          taskReplies.push(current); responses.push(ready);
+          await rollover(); await settle();
+          assert($("days").value===day && $("append").hidden && !$("check-update").hidden &&
+                 $("check-update").textContent==="生成今日日报" && taskCalls.every(c=>c.method==="GET"),
+                 "保留往期，只提供手动生成入口");
+          const generated={...done,day:tomorrow,action:"generate",first_new_card_id:"k-p"};
+          taskReplies.push(generated,{...current,revision:1,job:generated});
+          responses.push({...ready,issue_days:[tomorrow,day]});
+          $("check-update").click(); await settle();
+          const post=taskCalls.filter(c=>c.method==="POST");
+          assert(post.length===1 && post[0].data.day===tomorrow && post[0].data.action==="generate" &&
+                 post[0].data.revision===0 && !("topic" in post[0].data),"首次点击提交今天的日期与修订号");
+          await click("newer",{...sample.issue,day:tomorrow});
+          assert(!options.open && !$("once-count").value && !$("once-topic").value &&
+                 $("append").innerText.includes("7"),"新一天不带入昨日临时请求");
+        ""","""
+          let rollover,delay,now=Date.parse(day+"T23:59:55+08:00");
+          Date.now=()=>now;
+          const timer=window.setTimeout;
+          window.setTimeout=(fn,ms,...args)=>ms>=1000 ? (rollover=fn,delay=ms,0) : timer(fn,ms,...args);
+          taskReplies.push(state);
+        """,width=375)
+
     def test_beijing_midnight_keeps_previous_and_offers_prepared(self):
         self.run_reader("""
           $("sources").value="X"; $("sources").dispatchEvent(new Event("change"));

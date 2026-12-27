@@ -45,6 +45,17 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       privateText ? "仅填可公开搜索的技术关键词，请移除账号、网址和私密信息。" : "");
   }
 
+  function clearOptions() {
+    options.open = false;
+    form.reset();
+    checkTopic();
+  }
+
+  function setState(result) {
+    if (state && state.today !== result.today) clearOptions();
+    state = result;
+  }
+
   function caption() {
     count.placeholder = settings.append_count;
     const amount = options.open && count.value && count.validity.valid ? count.value : settings.append_count;
@@ -57,7 +68,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   }
   form.oninput = () => { checkTopic(); caption(); };
   options.ontoggle = () => {
-    if (!options.open) { form.reset(); checkTopic(); }
+    if (!options.open) clearOptions();
     caption();
   };
 
@@ -174,9 +185,13 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   function later() {
     clearTimeout(timer);
     if (expired || blocked) return;
-    const until = Date.parse(retryTime()) - Date.now();
+    const now = Date.now();
+    const until = Date.parse(retryTime()) - now;
     const check = until > 0 ? Math.min(60000, until + 1000) : 60000;
-    timer = setTimeout(() => read(running()), running() ? 2000 : waiting() ? check : 300000);
+    const delay = running() ? 2000 : waiting() ? check : 300000;
+    // 零点提前回读，日期仍以服务端为准。时钟偏差时沿用常规轮询，避免重复请求。
+    const midnight = Date.parse(state.today + "T00:00:00+08:00") + 86400000 - now;
+    timer = setTimeout(() => read(running()), midnight > 0 ? Math.min(delay, midnight + 100) : delay);
   }
 
   function fail(error) {
@@ -214,7 +229,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (running()) return;
     const latest = await request("/tasks" + scope);
     if (expired || key !== sequence) return;
-    state = latest;
+    setState(latest);
     if (latest.job) accept(latest.job);
     await sync(result.day);
   }
@@ -224,7 +239,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (expired || key !== sequence) return;
     if (!result.today || !Number.isInteger(result.revision)) throw Error();
     const previous = state;
-    state = result;
+    setState(result);
     accept(result.job);
     if (state.notice) warn?.(state.notice);
     if (!previous && job?.status === "done") dismissed = true;
@@ -292,10 +307,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       }
       const result = await request(path, "POST", pending.body);
       if (expired) return;
-      if (action === "append" && result?.job_id) {
-        options.open = false;
-        form.reset();
-      }
+      if (action === "append" && result?.job_id) clearOptions();
       await receive(result);
       pending = null;
     } catch (error) {
