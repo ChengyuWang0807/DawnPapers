@@ -1,0 +1,203 @@
+"""模拟时钟和任务计划服务。所有系统调用均在接口边界替换。"""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+from dawn_papers import schedule as s, windows_tasks as win
+
+
+SETTINGS = dict(auto_run=True, directions=["模型推理"], reading_time="08:30")
+ADVANCED = dict(evening="22:10", morning="06:05", retry_minutes=7, retries=2)
+
+
+def now(clock):
+    return datetime.fromisoformat(f"2026-12-31T{clock}:00+08:00")
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_midnight_catch_up_and_morning_supersedes_evening(self):
+        night = dict(day="2026-12-31", stage="evening", at="2026-12-30T21:30:00+08:00")
+        morning = dict(day="2026-12-31", stage="morning", at="2026-12-31T07:30:00+08:00")
+        tomorrow = dict(day="2027-01-01", stage="evening", at="2026-12-31T21:30:00+08:00")
+        self.assertEqual(s.plan(now("00:00"), SETTINGS), [night])
+        self.assertEqual(s.plan(now("07:29"), SETTINGS), [night])
+        self.assertEqual(s.plan(now("07:30"), SETTINGS), [morning])
+        self.assertEqual(s.plan(now("21:29"), SETTINGS), [morning])
+        self.assertEqual(s.plan(now("21:30"), SETTINGS), [morning, tomorrow])
+        after = now("21:30") + timedelta(days=10)
+        self.assertEqual([i["day"] for i in s.plan(after, SETTINGS)], ["2027-01-10", "2027-01-11"])
+
+    def test_next_is_strictly_future_and_uses_beijing(self):
+        self.assertEqual(s.next_run(now("07:29"), SETTINGS), now("07:30"))
+        self.assertEqual(s.next_run(now("07:30"), SETTINGS), now("21:30"))
+        utc = now("21:30").astimezone(timezone.utc)
+        self.assertEqual(s.next_run(utc, SETTINGS).isoformat(), "2027-01-01T07:30:00+08:00")
+        self.assertEqual(s.plan(utc, SETTINGS), s.plan(now("21:30"), SETTINGS))
+        with self.assertRaises(ValueError):
+            s.plan(datetime(2026, 12, 31), SETTINGS)
+
+    def test_target_offsets_can_cross_a_date(self):
+        early = SETTINGS | {"reading_time": "00:30"}
+        self.assertEqual(s.plan(now("23:30"), early)[1],
+                         dict(day="2027-01-01", stage="morning", at="2026-12-31T23:30:00+08:00"))
+        self.assertEqual(s.next_run(now("23:30"), early), now("13:30") + timedelta(days=1))
+        late = SETTINGS | {"reading_time": "21:00"}
+        self.assertEqual(s.plan(now("09:59"), late), [])
+        self.assertEqual(s.next_run(now("09:59"), late), now("10:00"))
+        self.assertEqual(s.plan(now("10:00"), late)[0]["day"], "2026-12-31")
+
+    def test_overrides_and_paused_recommendations(self):
+        args = dict(advanced=ADVANCED)
+        self.assertEqual(s.next_run(now("05:50"), SETTINGS, **args), now("06:05"))
+        self.assertEqual(s.next_run(now("06:05"), SETTINGS, **args), now("22:10"))
+        self.assertEqual(len(s.plan(now("22:10"), SETTINGS, **args)), 2)
+        self.assertEqual(s.next_run(now("06:05"), SETTINGS, advanced={}), now("07:30"))
+        for disabled in (dict(auto_run=False), dict(directions=[])):
+            self.assertEqual(s.plan(now("22:10"), SETTINGS | disabled), [])
+            self.assertIsNone(s.next_run(now("22:10"), SETTINGS | disabled))
+        with self.assertRaises(ValueError):
+            s.plan(now("06:00"), SETTINGS, advanced=ADVANCED | dict(morning="24:65"))
+
+
+class FakeScheduler:
+    """只保存在内存。模拟注册成功、超时、回读不一致及写入失败。"""
+
+    def __init__(self):
+        self.current = dict(sid="S-1-5-21-111-222-333-1001", xml=None, next=None)
+        self.calls, self.effects = [], []
+
+    def __call__(self, request):
+        self.calls.append(request)
+        if request["op"] != "read":
+            assert request["before"] == self.current["xml"]
+            assert request["sid"] == self.current["sid"]
+            effect = self.effects.pop(0) if self.effects else None
+            if effect == "race":
+                return dict(changed=True)
+            if effect == "failure":
+                raise OSError("模拟系统拒绝写入")
+            xml = request["xml"]
+            if effect == "tamper":
+                xml = xml.replace("WakeToRun>false", "WakeToRun>true")
+            self.current.update(xml=xml, next="2099-12-31T16:30:00Z" if xml else None)
+            if effect == "no_time":
+                self.current["next"] = None
+            if effect == "timeout":
+                raise subprocess.TimeoutExpired("模拟写入后超时", 1)
+        return self.current.copy()
+
+
+class WindowsTasksTests(unittest.TestCase):
+    def setUp(self):
+        # 双层隔离。即使模拟执行器漏接，也绝不启动 PowerShell。
+        guard = patch.object(win.subprocess, "run", side_effect=AssertionError("禁止调用系统"))
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.fake = FakeScheduler()
+        hook = patch.object(win, "_execute", self.fake)
+        hook.start()
+        self.addCleanup(hook.stop)
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "测试 & 项目's"
+        self.root.mkdir()
+        self.config = self.root / "config"
+        self.python = self.root / "python.exe"
+        self.gui = self.root / "pythonw.exe"
+        self.gui.touch()
+
+    def install(self, advanced=None):
+        return win.install(self.config, self.python, self.root, SETTINGS, advanced=advanced)
+
+    def test_actions_triggers_privileges_and_status(self):
+        self.assertEqual(win.status(self.config)["status"], "missing")
+        result = self.install(ADVANCED)
+        self.assertEqual(result, win.status(self.config))
+        self.assertEqual(result, dict(ok=True, installed=True, enabled=True, status="installed",
+                                     next_run="2100-01-01T00:30:00+08:00", message="系统计划已启用。"))
+        root = ET.fromstring(self.fake.current["xml"])
+        ns = {"": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+        def value(path):
+            return root.findtext(path, namespaces=ns)
+        self.assertEqual(value("Actions/Exec/Command"), str(self.gui))
+        self.assertEqual(value("Actions/Exec/Arguments"), "-E -B -X utf8 -m dawn_papers.cli scheduled")
+        self.assertEqual(value("Actions/Exec/WorkingDirectory"), str(self.root))
+        self.assertEqual(value("Principals/Principal/LogonType"), "InteractiveToken")
+        self.assertEqual(value("Principals/Principal/RunLevel"), "LeastPrivilege")
+        self.assertEqual(value("Principals/Principal/UserId"), self.fake.current["sid"])
+        self.assertEqual(value("Triggers/LogonTrigger/UserId"), self.fake.current["sid"])
+        self.assertEqual(value("Triggers/TimeTrigger/Repetition/Interval"), "PT7M")
+        self.assertEqual(value("Settings/WakeToRun"), "false")
+        self.assertEqual(value("Settings/StartWhenAvailable"), "true")
+        self.assertEqual(value("Settings/MultipleInstancesPolicy"), "IgnoreNew")
+        self.assertEqual(value("Settings/DisallowStartIfOnBatteries"), "false")
+        self.assertEqual(value("Settings/StopIfGoingOnBatteries"), "false")
+        times = root.findall("Triggers/CalendarTrigger/StartBoundary", ns)
+        self.assertEqual([t.text[11:] for t in times], ["22:10:00+08:00", "06:05:00+08:00"])
+        self.assertFalse(self.config.exists())
+
+    def test_idempotent_install_update_remove_and_config_isolation(self):
+        self.assertTrue(self.install()["ok"])
+        self.assertTrue(self.install()["ok"])
+        self.assertEqual(win.status(self.root / "other")["status"], "conflict")
+        self.assertTrue(self.install(ADVANCED)["ok"])
+        self.assertTrue(win.remove(self.config)["ok"])
+        self.assertEqual(win.remove(self.config)["status"], "missing")
+        self.assertEqual([r["op"] for r in self.fake.calls if r["op"] != "read"],
+                         ["put", "put", "remove"])
+
+    def test_update_failure_recovers_and_verifies_original(self):
+        self.install()
+        before = self.fake.current.copy()
+        for effect in ("timeout", "tamper", "no_time", "failure"):
+            with self.subTest(effect=effect):
+                self.fake.effects = [effect]
+                result = self.install(ADVANCED)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["status"], "restored")
+                self.assertEqual(self.fake.current, before)
+        self.fake.effects = ["timeout"]
+        self.assertEqual(win.remove(self.config)["status"], "restored")
+        self.assertEqual(self.fake.current, before)
+
+    def test_first_install_failure_and_failed_restore(self):
+        self.fake.effects = ["no_time"]
+        self.assertEqual(self.install()["status"], "restored")
+        self.assertIsNone(self.fake.current["xml"])
+        self.install()
+        self.fake.effects = ["tamper", "failure"]
+        result = self.install(ADVANCED)
+        self.assertEqual(result["status"], "out_of_sync")
+        self.assertFalse(result["ok"])
+        self.assertIsNone(result["installed"])
+        self.assertEqual(win.status(self.config)["status"], "out_of_sync")
+
+    def test_concurrent_change_does_not_restore_over_newer_schedule(self):
+        self.install()
+        self.fake.effects = ["race"]
+        self.assertEqual(self.install(ADVANCED)["status"], "conflict")
+        self.assertEqual([r["op"] for r in self.fake.calls], ["read", "put", "read", "put"])
+
+    def test_foreign_or_disabled_task_and_missing_gui_executable(self):
+        self.install()
+        self.fake.current["xml"] = self.fake.current["xml"].replace("<Enabled>true", "<Enabled>false")
+        self.assertEqual(win.status(self.config)["status"], "disabled")
+        self.assertTrue(self.install()["enabled"])
+        self.fake.current["sid"] = "S-1-5-21-111-222-333-1002"
+        self.assertEqual(self.install(ADVANCED)["status"], "conflict")
+        self.assertEqual(win.remove(self.config)["status"], "conflict")
+        self.assertEqual(self.fake.calls[-1]["op"], "read")
+        self.assertFalse(win.install(self.config, self.python, self.root, SETTINGS | {"auto_run": False})["ok"])
+
+    def test_bad_input_or_unavailable_scheduler_is_not_reported_as_success(self):
+        self.assertFalse(win.install(self.config, self.root / "missing" / "python.exe", self.root, SETTINGS)["ok"])
+        self.assertIsNone(self.fake.current["xml"])
+        with patch.object(win, "_execute", side_effect=OSError("模拟不可用")):
+            self.assertEqual(win.status(self.config)["status"], "error")
+            self.assertFalse(self.install()["ok"])
+            self.assertFalse(win.remove(self.config)["ok"])
