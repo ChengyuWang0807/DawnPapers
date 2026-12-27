@@ -1,6 +1,7 @@
 """模拟时钟和任务计划服务。所有系统调用均在接口边界替换。"""
 
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -8,7 +9,12 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
-from dawn_papers import schedule as s, windows_tasks as win
+from dawn_papers import schedule as s, service, timing, windows_tasks as win
+
+if __package__:
+    from .test_jobs import TempLibrary
+else:
+    from test_jobs import TempLibrary
 
 
 SETTINGS = dict(auto_run=True, directions=["模型推理"], reading_time="08:30")
@@ -110,6 +116,8 @@ class WindowsTasksTests(unittest.TestCase):
         self.python = self.root / "python.exe"
         self.gui = self.root / "pythonw.exe"
         self.gui.touch()
+        self.enterContext(patch.object(service, "ROOT", self.root))
+        self.enterContext(patch.object(timing.sys, "executable", str(self.python)))
 
     def install(self, advanced=None):
         return win.install(self.config, self.python, self.root, SETTINGS, advanced=advanced)
@@ -201,3 +209,121 @@ class WindowsTasksTests(unittest.TestCase):
             self.assertEqual(win.status(self.config)["status"], "error")
             self.assertFalse(self.install()["ok"])
             self.assertFalse(win.remove(self.config)["ok"])
+
+    def test_matching_name_and_sid_do_not_authorize_changed_action(self):
+        self.install()
+        original = self.fake.current["xml"]
+        for field in ("Command", "WorkingDirectory", "Arguments"):
+            with self.subTest(field=field):
+                foreign = original.replace(f"<{field}>", f"<{field}>other-")
+                self.fake.current["xml"] = foreign
+                self.assertEqual(win.status(self.config)["status"], "conflict")
+                self.assertEqual(self.install(ADVANCED)["status"], "conflict")
+                self.assertEqual(win.remove(self.config)["status"], "conflict")
+                self.assertEqual(self.fake.current["xml"], foreign)
+        self.assertEqual(sum(c["op"] != "read" for c in self.fake.calls), 1)
+
+
+class ScheduleHandoffTests(TempLibrary):
+    """真实临时配置，任务服务完全在内存。"""
+
+    def setUp(self):
+        super().setUp()
+        self.service.official = True
+        self.fake = FakeScheduler()
+        self.enterContext(patch.object(win.subprocess, "run", side_effect=AssertionError("禁止调用系统")))
+        self.enterContext(patch.object(win, "_execute", self.fake))
+        self.marker = self.config / "schedule.json"
+        self.program("旧版")
+
+    def program(self, name):
+        root = self.base / name
+        gui = root / "runtime/pythonw.exe"
+        gui.parent.mkdir(parents=True)
+        gui.touch()
+        self.enterContext(patch.object(service, "ROOT", root))
+        self.enterContext(patch.object(timing.sys, "executable", str(gui)))
+
+    def change(self, action="install"):
+        return timing.change(self.manager, dict(library_epoch=self.epoch, action=action))
+
+    def failed_save(self, action):
+        old = self.fake.current.copy()
+        before = self.marker.read_bytes() if self.marker.exists() else None
+        with patch.object(os, "replace", side_effect=PermissionError("模拟配置替换失败")):
+            with self.assertRaises(service.SetupError) as caught:
+                self.change(action)
+        self.assertEqual(self.fake.current, old)
+        self.assertEqual(self.marker.read_bytes() if self.marker.exists() else None, before)
+        self.assertIn("配置", caught.exception.message)
+        self.assertIn("原计划", caught.exception.message)
+
+    def test_failed_config_commit_on_install_noop_upgrade_and_remove(self):
+        self.failed_save("install")
+        self.assertTrue(self.change()["synced"])
+        self.failed_save("install")
+        self.program("新版本")
+        self.assertFalse(timing.authorized(self.config))
+        before = timing.get(self.manager, self.epoch)
+        self.assertTrue(before["enabled"])
+        self.assertFalse(before["synced"])
+        self.failed_save("install")
+        self.assertFalse(timing.authorized(self.config))
+        self.assertTrue(self.change()["synced"])
+        self.assertIn("新版本", self.fake.current["xml"])
+        self.failed_save("remove")
+        self.assertTrue(timing.authorized(self.config))
+        self.assertFalse(self.change("remove")["enabled"])
+        self.assertFalse(timing.authorized(self.config))
+
+    def test_upgrade_rejects_mixed_old_and_new_paths(self):
+        self.change()
+        self.program("新版本")
+        self.fake.current["xml"] = self.fake.current["xml"].replace("旧版", "新版本", 1)
+        for action in ("install", "remove"):
+            with self.assertRaises(service.SetupError) as caught:
+                self.change(action)
+            self.assertIn("工作目录", caught.exception.message)
+        self.assertEqual(sum(c["op"] != "read" for c in self.fake.calls), 1)
+
+    def test_restore_refuses_newer_definition_after_failed_save(self):
+        self.change()
+        self.program("新版本")
+
+        def concurrent_change(*args):
+            self.fake.current["xml"] = self.fake.current["xml"].replace("PT15M", "PT7M")
+            raise OSError("保存失败")
+
+        with patch.object(timing, "_remember", side_effect=concurrent_change):
+            with self.assertRaises(service.SetupError) as caught:
+                self.change()
+        self.assertIn("PT7M", self.fake.current["xml"])
+        self.assertIn("已变化", caught.exception.message)
+        self.assertEqual(sum(c["op"] == "put" for c in self.fake.calls), 2)
+
+    def test_remove_does_not_restore_over_foreign_task(self):
+        self.change()
+        foreign = self.fake.current["xml"].replace("<WorkingDirectory>", "<WorkingDirectory>other-")
+
+        def replaced(*args):
+            self.fake.current["xml"] = foreign
+            raise OSError("保存失败")
+
+        with patch.object(timing, "_remember", side_effect=replaced):
+            with self.assertRaises(service.SetupError) as caught:
+                self.change("remove")
+        self.assertIn("已变化", caught.exception.message)
+        self.assertEqual(self.fake.current["xml"], foreign)
+        self.assertEqual(sum(c["op"] == "put" for c in self.fake.calls), 1)
+
+    def test_failed_restore_is_reported_and_can_be_retried(self):
+        self.change()
+        self.fake.effects = [None, "failure"]
+        with patch.object(timing, "_remember", side_effect=PermissionError):
+            with self.assertRaises(service.SetupError) as caught:
+                self.change("remove")
+        self.assertIn("无法确认原计划已恢复", caught.exception.message)
+        self.assertIsNone(self.fake.current["xml"])
+        self.assertTrue(timing.authorized(self.config))
+        self.assertFalse(self.change("remove")["enabled"])
+        self.assertFalse(timing.authorized(self.config))

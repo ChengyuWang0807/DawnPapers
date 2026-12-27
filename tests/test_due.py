@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 from uuid import uuid4
 
 from dawn_papers import jobs, publication, scheduled, service, store, timing
@@ -19,6 +19,12 @@ class DueTests(TempLibrary):
         self.notices, self.calls = [], []
         self.service.official = True
         self.system = self.enterContext(patch.object(timing, "windows_tasks"))
+
+        def persist(*args, commit, **kwargs):
+            commit()
+            return DEFAULT
+
+        self.system.install.side_effect = self.system.remove.side_effect = persist
         self.state = dict(ok=True, enabled=True, status="installed", message="可用")
         self.system.install.return_value = self.state
         self.system.status.return_value = self.state
