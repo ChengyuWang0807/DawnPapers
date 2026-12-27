@@ -28,9 +28,9 @@ function original(item) {
   } catch { /* 无有效出处时只显示来源名称。 */ }
 }
 
-function asset(id) {
+function asset(id, scope) {
   if (typeof id === "string" && id && !/[\\\/]/.test(id) && id !== "." && id !== "..") {
-    return "/assets/" + encodeURIComponent(id);
+    return "/assets/" + encodeURIComponent(id) + scope;
   }
 }
 
@@ -62,7 +62,7 @@ function showProof(item) {
   box.append(actions);
   if (item.pdf) {
     actions.append(link("打开 PDF 第 " + item.page + " 页 ↗", item.pdf + "#page=" + item.page, "primary"));
-    const preview = asset(item.preview_id);
+    const preview = item.preview;
     if (preview) {
       const open = link("", preview, "preview");
       const img = node("img");
@@ -185,7 +185,8 @@ function theme(dark) {
   get("theme").setAttribute("aria-label", get("theme").title);
 }
 
-export async function openReader(days, topics, request) {
+export async function openReader(days, topics, request, epoch) {
+  const scope = "?epoch=" + encodeURIComponent(epoch);
   const paper = get("paper");
   const stories = get("stories");
   const status = get("paper-status");
@@ -237,17 +238,18 @@ export async function openReader(days, topics, request) {
     get("filters").hidden = status.hidden = true;
     stories.replaceChildren();
     try {
-      issue = await request("/issues/" + day);
+      issue = await request("/issues/" + day + scope);
       if (issue.day !== day || !Array.isArray(issue.cards)) throw Error();
       evidence = new Map(issue.evidence.map(item => [item.evidence_id, item]));
       const pdfs = new Map();
       for (const item of evidence.values()) {
-        const url = asset(item.asset_id);
+        const url = asset(item.asset_id, scope);
         if (url && !pdfs.has(url)) pdfs.set(url, checkPDF(url));
       }
       await Promise.all([...evidence.values()].map(async item => {
-        const url = asset(item.asset_id);
+        const url = asset(item.asset_id, scope);
         item.pdf = await pdfs.get(url) ? url : null;
+        item.preview = asset(item.preview_id, scope);
       }));
       const counts = new Map();
       for (const card of issue.cards) counts.set(card.source_id, (counts.get(card.source_id) ?? 0) + 1);
@@ -261,9 +263,12 @@ export async function openReader(days, topics, request) {
       filter();
     } catch (error) {
       get("edition").textContent = "读取失败";
+      const switched = error.code === "stale_library";
       const lost = error.status === 503;
-      message(lost ? "资料库不可用，请恢复原目录后重新读取。" : "无法读取本期日报",
-        button("重新读取", "primary", () => lost ? location.reload() : turn(index)));
+      const reason = switched ? "资料库已切换，请重新打开当前库。" :
+        lost ? "资料库不可用，请恢复原目录后重新读取。" : "无法读取本期日报";
+      message(reason, button(switched ? "打开当前库" : "重新读取", "primary",
+        () => switched || lost ? location.reload() : turn(index)));
     } finally {
       dates.disabled = false;
       get("older").disabled = index === days.length - 1;

@@ -275,7 +275,7 @@ class FrontendTests(unittest.TestCase):
             $("sources").value = id;
             $("sources").dispatchEvent(new Event("change"));
           }
-          assert(last().path === "/issues/2026-12-26" && order() === "k-p,k-r,k-x", "最近一期按刊序");
+          assert(last().path === "/issues/2026-12-26?epoch=e1" && order() === "k-p,k-r,k-x", "最近一期按刊序");
           assert($("newer").disabled && !$("older").disabled, "翻期边界");
           assert(all("#paper-topics button").length === 10, "九方向及全部");
           assert($("stories").innerText.includes("收录于 12.26") && $("stories").innerText.includes("12.20"),
@@ -316,7 +316,7 @@ class FrontendTests(unittest.TestCase):
           const marks = story.querySelectorAll(".claim");
           assert(marks.length === 2 && story.querySelector(".pdf"), "两处数字与本地 PDF");
           marks[0].click();
-          assert(jump() === "/assets/pdf-espa#page=1", "第 1 页");
+          assert(jump() === "/assets/pdf-espa?epoch=e1#page=1", "第 1 页");
           $("proof").close();
           await click("theme");
           const expand = story.querySelector(".expand");
@@ -326,9 +326,9 @@ class FrontendTests(unittest.TestCase):
           assert($("detail").open && $("detail").innerText.includes(sample.issue.cards[0].original_title),
                  "保留原题");
           $("detail").querySelectorAll(".claim")[1].click();
-          assert(jump() === "/assets/pdf-espa#page=12", "第 12 页");
+          assert(jump() === "/assets/pdf-espa?epoch=e1#page=12", "第 12 页");
           const img = $("proof").querySelector("img");
-          assert(img.getAttribute("src") === "/assets/img-12", "证据图");
+          assert(img.getAttribute("src") === "/assets/img-12?epoch=e1", "证据图");
           img.dispatchEvent(new Event("error"));
           assert($("proof").innerText.includes("预览不可用") && $("proof").querySelector("a[href^=https]"),
                  "预览失败保留出处");
@@ -340,7 +340,7 @@ class FrontendTests(unittest.TestCase):
           $("detail").querySelector(".claim").click();
           assert($("proof").innerText.includes("PST") && !$("proof").querySelector(".pdf"), "网页依据");
         """, query="", startup="""
-          pdfFiles.add("/assets/pdf-espa");
+          pdfFiles.add("/assets/pdf-espa?epoch=e1");
           sample.ready.issue_days = [sample.issue.day];
           responses.splice(0, 1, sample.ready, sample.issue);
         """)
@@ -349,7 +349,7 @@ class FrontendTests(unittest.TestCase):
         self.exercise("""
           assert(!document.querySelector("#stories .claim, #stories .pdf"), "缺失 PDF 禁止跳转");
           assert(document.querySelector("#stories .meta a[href^=https]"), "保留原文");
-          pdfFiles.add("/assets/pdf-espa");
+          pdfFiles.add("/assets/pdf-espa?epoch=e1");
           await click("older", previous);
           assert(!document.querySelector("#stories .claim"), "重复片段和无效页码均不生成入口");
           assert($("stories").textContent.includes("<img") && !document.querySelector(".summary img"),
@@ -361,6 +361,9 @@ class FrontendTests(unittest.TestCase):
           await click("older", sample.errors.unavailable);
           assert($("paper-status").innerText.includes("资料库不可用") && !$("stories").childElementCount,
                  "失联后不显示错误期次");
+          await click("newer", sample.errors.stale_library);
+          assert($("paper-status").innerText.includes("打开当前库") && !$("stories").childElementCount,
+                 "旧页面遇到切库后不再重试旧代号");
         """, query="", startup="""
           const previous = structuredClone(sample.issue);
           previous.day = "2026-12-19";
