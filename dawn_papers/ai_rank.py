@@ -132,19 +132,20 @@ _PREFERENCE = re.compile(
 
 def _preferences(value):
     parts = {"exclude": [], "less": [], "like": []}
-    for clause in re.split(r"[，,。；;！？!?\n]", value[:1000]):
+    # 逗号和顿号延续列举，遇到明确意向立即切换，另起一句才重置。
+    for sentence in re.split(r"[。；;！？!?\n]", value[:1000]):
         mode = "like"
-        clause = re.sub(r"^(?:我)?对(.+?)不(?:太)?感兴趣$", r"少看\1", clause.strip())
-        # 顿号延续上一个明确意向。逗号、句号等重新起句，不把排除扩散到下一句。
-        for phrase in clause.split("、"):
-            phrase = phrase.strip()
-            match = _PREFERENCE.match(phrase)
-            if match:
-                mode = match.lastgroup
-                phrase = phrase[match.end():].strip(" ：:")
-            if phrase:
-                subject = re.sub(r"(相关)?(的)?(论文|文章|项目|内容)$", "", phrase)
-                parts[mode].append(subject or phrase)
+        for clause in re.split(r"[，,]", sentence):
+            clause = re.sub(r"^(?:我)?对(.+?)不(?:太)?感兴趣$", r"少看\1", clause.strip())
+            for phrase in clause.split("、"):
+                phrase = phrase.strip()
+                match = _PREFERENCE.match(phrase)
+                if match:
+                    mode = match.lastgroup
+                    phrase = phrase[match.end():].strip(" ：:")
+                if phrase:
+                    subject = re.sub(r"(相关)?(的)?(论文|文章|项目|内容)$", "", phrase)
+                    parts[mode].append(subject or phrase)
     return parts
 
 

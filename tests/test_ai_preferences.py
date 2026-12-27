@@ -26,6 +26,25 @@ class PreferenceTests(unittest.TestCase):
         self.assertEqual([c["event_id"] for c in ai.rank(rows, context(research_preference=pref))],
                          ["other"])
 
+    def test_comma_list_inherits_intent_until_explicit_change_or_new_sentence(self):
+        for pref, expected in (
+            ("不看语音合成，视频生成", "不看 语音合成、视频生成"),
+            ("不看语音合成，优先看视频生成", "不看 语音合成。偏重 视频生成"),
+            ("优先看Agent，不看多模态", "不看 多模态。偏重 Agent"),
+            ("少看语音合成, 视频生成；强化学习", "少看 语音合成、视频生成。偏重 强化学习"),
+            ("不看语音合成。视频生成", "不看 语音合成。偏重 视频生成"),
+            ("关注Agent，我对语音合成不感兴趣，视频生成", "少看 语音合成、视频生成。偏重 Agent"),
+        ):
+            with self.subTest(pref=pref):
+                self.assertEqual(ai._preference_summary(pref), expected)
+
+        rows = [candidate("other", "显存占用评估"), candidate("voice", "语音合成"),
+                candidate("video", "视频生成")]
+        for pref, expected in (("不看语音合成，视频生成", ["other"]),
+                               ("不看语音合成，优先看视频生成", ["video", "other"])):
+            ranked = ai.rank(rows, context(research_preference=pref))
+            self.assertEqual([row["event_id"] for row in ranked], expected)
+
     def test_dislike_only_lowers_priority(self):
         rows = [candidate("voice", "语音合成"), candidate("other")]
         for pref in ("我希望少看语音合成", "我不喜欢语音合成", "不感兴趣：语音合成", "我对语音合成不感兴趣"):
