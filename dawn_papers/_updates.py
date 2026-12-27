@@ -17,9 +17,9 @@ CHATGPT = "https://help.openai.com/en/articles/6825453-chatgpt-release-notes"
 _CACHE = {}
 
 
-def _plain(markdown):
+def _plain(markdown, limit=1800):
     text = re.sub(r"\[([^\]\n]{1,200})\]\([^)\n]{1,500}\)", r"\1", markdown)
-    return net.clean(text.replace("**", "").replace(chr(96), ""))
+    return net.clean(text.replace("**", "").replace(chr(96), ""), limit)
 
 
 def _day(label):
@@ -32,11 +32,16 @@ def _entry(url, date, title, body, *, key=None, version=None, anchor=None):
     if not date or not title or not body:
         raise ValueError("官方日志缺少日期、标题或正文")
     if key is None:
-        key = date[:10] + "-" + sha256(title.encode()).hexdigest()[:16]
+        # 帮助中心原编号使用 Text.text() 默认截取的前 1800 字。
+        key = date[:10] + "-" + sha256(title[:1800].encode()).hexdigest()[:16]
+    # 在摘录截短前比较原文。仅用于同批镜像识别，不替换原有事件编号。
+    mirror = None
+    if url in (CODEX, CHATGPT):
+        mirror = sha256((net.clean(title, None) + "\n" + body).encode()).hexdigest()
     return feeds.candidate("product", SOURCE, product + "/" + key, title, url, body,
                            kind="brief", product=product, publisher=publisher, direction="AI 产品",
                            version=version, published_at=date, event_at=date, date_precision="day",
-                           anchor=anchor)
+                           anchor=anchor, mirror_digest=mirror)
 
 
 def _gemini(data):
@@ -64,9 +69,9 @@ def _chatgpt(data):
             continue
         items = re.split(r"<h2\b[^>]*>(.*?)</h2>", section, flags=re.S)
         for title, item in zip(items[1::2], items[2::2]):
-            text = net.Text(item).text()
+            text = net.Text(item).text(None)
             if text:
-                yield _entry(CHATGPT, _day(date), net.Text(title).text(), text)
+                yield _entry(CHATGPT, _day(date), net.Text(title).text(None), text)
 
 
 def _codex(data):
@@ -83,7 +88,7 @@ def _codex(data):
                                  CODEX + "#", CODEX + "/#"))
                 or not re.fullmatch(r"[\w.-]+", anchor)):
             continue
-        body = _plain(item.findtext("{*}encoded", ""))
+        body = _plain(item.findtext("{*}encoded", ""), None)
         if body:
             yield _entry(CODEX, feeds.stamp(item.findtext("pubDate")), item.findtext("title"),
                          body, key=anchor, anchor=anchor)

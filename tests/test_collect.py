@@ -355,6 +355,34 @@ No date for this prediction.
             self.assertEqual(row["verification"], "pending")
             self.assertEqual(row["publisher"], "OpenAI")
 
+    def test_mirrored_openai_log_keeps_anchored_id_and_both_sources(self):
+        def pair(body, other, date="June 10, 2026"):
+            xml = f"""<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel>
+            <item><title>New support</title><link>{updates.CODEX}#codex-new</link>
+            <pubDate>Wed, 10 Jun 2026 08:00:00 GMT</pubDate>
+            <content:encoded>{body}</content:encoded></item></channel></rss>"""
+            html = f"<h1>{date}</h1><h2>New support</h2><p>{other}</p>"
+            rss, = updates._codex(xml.encode())
+            help_row, = updates._chatgpt(html.encode())
+            return dict(rss, discovered_via=["RSS"]), dict(help_row, discovered_via=["Help"])
+
+        body = "The new desktop app supports additional plugins."
+        for reverse in (False, True):
+            rows = pair(body, body)
+            row, = collect._merge(reversed(rows) if reverse else rows)
+            self.assertEqual(row["external_id"], "ChatGPT 与 Codex/codex-new")
+            self.assertEqual(row["url"], updates.CODEX)
+            self.assertCountEqual(row["discovered_via"], ["RSS", "Help"])
+        self.assertEqual(len(collect._merge(pair(body, body, "June 11, 2026"))), 2)
+        rss, help_row = pair(body, body)
+        help_row["related_external_id"] = "prior-id"
+        merged, = collect._merge([rss, help_row])
+        self.assertEqual(merged["related_external_id"], "prior-id")
+        self.assertEqual(merged["external_id"], help_row["external_id"])
+        self.assertEqual(len(collect._merge([dict(rss, related_external_id="another-id"), help_row])), 2)
+        prefix = "Example " * 250
+        self.assertEqual(len(collect._merge(pair(prefix + "Pro", prefix + "Plus"))), 2)
+
     def test_reset_index_is_only_a_lead(self):
         html = (b'<time id="archive-time-1900000000000000001" datetime="2025-03-13T01:44:34Z"></time>'
                 b'<blockquote cite="https://x.com/_mohansolo/status/1900000000000000001">'

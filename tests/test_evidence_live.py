@@ -318,6 +318,15 @@ class VerifyTests(unittest.TestCase):
         self.assert_post_phase("We just reset our usage limits.", "兑现", author="openai")
         self.assert_post_phase("Resetting Gemini quota for everyone!", "进行中", author="_mohansolo")
 
+    def test_recurring_policy_is_not_a_temporary_reset(self):
+        for post in ("We reset usage limits every Monday.", "We reset quotas daily.",
+                     "Each week we reset the quota.", "We reset limits on Fridays.",
+                     "We will reset usage limits every 5 hours.", "We reset quotas once a month."):
+            with self.subTest(post=post):
+                self.assert_post_phase(post, None)
+        self.assert_post_phase("We reset usage limits every Monday. We will reset limits tomorrow.", "预告")
+        self.assert_post_phase("We just reset everyone's weekly usage limits.", "兑现")
+
     def assert_post_phase(self, post, phase, author="thsottiaux"):
         url = f"https://x.com/{author}/status/1900000000000000001"
         row = dict(material="product", source_id="X", event_id="p4", verification="pending",
