@@ -1,15 +1,18 @@
 """朝闻道本机网页。由 CLI 选定 127.0.0.1 的端口。"""
 
+from functools import partial
 import json
 import os
 from pathlib import Path
 import secrets
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from . import reading
 from .service import SetupError, SetupService, STORAGE_ERRORS
 
 
@@ -97,6 +100,17 @@ def create_app(config_dir=None, picker=None):
     @app.get("/bootstrap")
     def bootstrap():
         return JSONResponse(service.bootstrap(), headers={"X-Session-Token": service.token})
+
+    @app.get("/issues/{day:path}")
+    def issue(day: str):
+        return JSONResponse(service.read(reading.read_issue, day))
+
+    @app.get("/assets/{asset_id:path}")
+    def asset(asset_id: str):
+        stream, media_type, size = service.read(reading.read_asset, asset_id)
+        return StreamingResponse(iter(partial(stream.read, 65536), b""), media_type=media_type,
+                                 headers={"Content-Length": str(size)},
+                                 background=BackgroundTask(stream.close))
 
     async def execute(action, request):
         body = await _body(request)

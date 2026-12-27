@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import deepcopy
 from http.client import HTTPConnection
 import json
 import os
@@ -16,7 +17,7 @@ from unittest.mock import Mock, patch
 
 import uvicorn
 
-from dawn_papers import service, store, web
+from dawn_papers import reading, service, store, web
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "setup.json"
@@ -140,6 +141,127 @@ class BackendTests(unittest.TestCase):
 
     def edit(self, case="edit", **kwargs):
         return self.send("/settings", self.data[case] | {"library_epoch": self.epoch}, **kwargs)
+
+    def sample_issues(self):
+        issue = json.loads(FIXTURE.with_name("reading.json").read_text(encoding="utf-8"))["issue"]
+        paper = issue | {"day": "2026-12-19", "cards": issue["cards"][:1],
+                         "evidence": issue["evidence"][:2]}
+        other = issue | {"day": "2026-12-20", "cards": issue["cards"][1:],
+                         "evidence": issue["evidence"][2:]}
+        assets = {"pdf-espa": "files/espa/paper.pdf", "img-1": "files/espa/proof.png",
+                  "img-12": "files/espa/proof-12.png"}
+        (self.folder / "files/espa").mkdir(parents=True)
+        for key, relative in assets.items():
+            (self.folder / relative).write_bytes(key.encode())
+        return [paper, other], assets
+
+    def test_read_issues_assets_and_ready_responses(self):
+        ready = self.create()
+        self.assertEqual(ready["issue_days"], [])
+        issues, assets = self.sample_issues()
+        reading.install_issues(self.folder, issues, assets)
+        days = ["2026-12-20", "2026-12-19"]
+        self.assertEqual(self.read(), ready | {"issue_days": days})
+        self.assertEqual(self.send("/setup/confirm", self.original)["issue_days"], days)
+        updated = self.edit()
+        self.assertEqual(updated["issue_days"], days)
+        self.assertEqual(self.edit(), updated)
+        self.start()
+        self.assertEqual(self.boot, updated)
+        for issue in issues:
+            raw, _ = self.request("GET", "/issues/" + issue["day"])
+            self.assertEqual(json.loads(raw), issue)
+        for key in assets:
+            raw, headers = self.request("GET", "/assets/" + key)
+            self.assertEqual(raw, key.encode())
+            self.assertEqual(int(headers["Content-Length"]), len(raw))
+            self.assertEqual(headers["Content-Type"],
+                             "application/pdf" if key == "pdf-espa" else "image/png")
+        self.config = self.base / "new-config"
+        self.start()
+        preview = self.pick()
+        linked = self.send("/setup/confirm", self.data["attach"] | {
+            "library_epoch": self.epoch, "pick_id": preview["pick_id"],
+        })
+        self.assertEqual(linked["issue_days"], days)
+
+    def test_read_only_empty_unknown_and_wrong_library(self):
+        paths = ("/issues/2026-12-19", "/assets/pdf-espa")
+        for path in paths:
+            self.request("GET", path, status=503)
+        self.create()
+        db = self.folder / store.DATABASE
+        original = db.read_bytes()
+        for path in paths:
+            self.request("GET", path, status=404)
+        self.assertEqual(db.read_bytes(), original)
+        reading.install_issues(self.folder, *self.sample_issues())
+        for path in ("/issues/20261219", "/issues/2026-02-29", "/issues/2026-12-18",
+                     "/assets/unknown", "/assets/..%2Fpaper.pdf", "/assets/files/espa/paper.pdf"):
+            raw, _ = self.request("GET", path, status=404)
+            self.assertEqual(set(json.loads(raw)), {"code", "message"})
+            self.assertNotIn(str(self.base).encode(), raw)
+        self.folder.rename(self.base / "removed")
+        for path in paths:
+            self.request("GET", path, status=503)
+        self.assertFalse(self.folder.exists())
+        self.folder.mkdir()
+        store.create_library(self.folder, store.DEFAULTS)
+        reading.install_issues(self.folder, *self.sample_issues())
+        for path in paths:
+            self.request("GET", path, status=503)
+
+    def test_install_rollback_and_duplicate_protection(self):
+        ready = self.create()
+        issues, assets = self.sample_issues()
+        for change in ({"event_ids": ["wrong"]}, {"evidence_ids": ["ev1"]},
+                       {"claims": [{"evidence_id": "ev1"}]}, {"card_id": "k-p"}):
+            with self.subTest(change=change):
+                invalid = deepcopy(issues)
+                invalid[1]["cards"][0].update(change)
+                with self.assertRaises(ValueError):
+                    reading.install_issues(self.folder, invalid, assets)
+                self.assertEqual(self.read(), ready)
+        with self.assertRaises(ValueError):
+            reading.install_issues(self.folder, issues, {"img-1": assets["img-1"]})
+        reading.install_issues(self.folder, issues, assets)
+        with self.assertRaises(ValueError):
+            reading.install_issues(self.folder, issues, assets)
+        self.assertEqual(json.loads(self.request("GET", "/issues/2026-12-19")[0]), issues[0])
+
+    def test_install_and_read_refuse_unsafe_assets(self):
+        self.create()
+        issues, assets = self.sample_issues()
+        outside = self.base / "outside.pdf"
+        outside.write_bytes(b"private")
+        for path in ("../outside.pdf", str(outside), "files/../outside.pdf",
+                     "files\\espa\\paper.pdf", "files/espa/paper.pdf:stream.pdf", store.DATABASE):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                reading.install_issues(self.folder, issues, assets | {"pdf-espa": path})
+        reading.install_issues(self.folder, issues, assets)
+        pdf = self.folder / assets["pdf-espa"]
+        pdf.unlink()
+        self.request("GET", "/assets/pdf-espa", status=404)
+        os.link(outside, pdf)
+        self.request("GET", "/assets/pdf-espa", status=404)
+        with closing(sqlite3.connect(self.folder / store.DATABASE)) as db, db:
+            db.execute("UPDATE assets SET path='../outside.pdf' WHERE asset_id='pdf-espa'")
+        self.request("GET", "/assets/pdf-espa", status=404)
+        self.assertEqual(outside.read_bytes(), b"private")
+
+    def test_asset_directory_link_rejected_even_inside_library(self):
+        self.create()
+        issues, assets = self.sample_issues()
+        reading.install_issues(self.folder, issues, assets)
+        original = self.folder / "files/espa"
+        moved = original.rename(self.folder / "moved")
+        if os.name == "nt":
+            from _winapi import CreateJunction
+            CreateJunction(str(moved), str(original))
+        else:
+            original.symlink_to(moved, target_is_directory=True)
+        self.request("GET", "/assets/pdf-espa", status=404)
+        self.request("GET", "/assets/img-1", status=404)
 
     def test_s1_new_restart_and_clear_preference(self):
         self.assertEqual(self.boot, self.data["boot"] | {"library_epoch": self.epoch})
