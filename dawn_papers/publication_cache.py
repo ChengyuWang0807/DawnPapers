@@ -106,12 +106,17 @@ def _merge(old, new):
             merged["heat"] = new["heat"]
     else:
         merged = old | new
+        changed = new.get("evidence") and new["evidence"] != old.get("evidence")
         for key in ("assets", "written"):
-            if new.get("evidence") and new["evidence"] != old.get("evidence"):
+            if changed:
                 if key not in new:
                     merged.pop(key, None)
             elif old.get(key) and not new.get(key):
                 merged[key] = old[key]
+        # 重新核验可能沿用编号。原文或版本变化后，不让旧写稿继续以“已完成”参与追加。
+        if old.get("written") and merged.get("written") == old["written"]:
+            if changed or any(merged.get(k) != old.get(k) for k in ("version", "phase", "event_at")):
+                merged.pop("written", None)
     if old.get("verification") == "verified":
         merged["verification"] = "verified"
     merged["discovered_via"] = list(dict.fromkeys(
