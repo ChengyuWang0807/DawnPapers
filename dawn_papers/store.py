@@ -284,29 +284,30 @@ def create_library(directory, settings):
 
 
 @contextmanager
-def edit_settings(directory, library_id, changes, expected, *, expected_file=None):
+def edit_settings(directory, library_id, changes, expected, *, expected_file=None, on_save=None):
     """在调用方完成位置发布后才提交；异常退出时由 SQLite 回滚。"""
     with open_library(directory, writable=True) as (db, current):
         if current.library_id != library_id or (expected_file and current.file_id != expected_file):
             raise LibraryMismatch("资料库编号不符。")
         if any(current.field_revisions[k] != v for k, v in expected.items()):
             raise FieldConflict
-        if all(current.settings[k] == v for k, v in changes.items()):
-            yield current
-            return
-        for key, value in changes.items():
-            if current.settings[key] != value:
-                current.settings[key] = value
+        changed = {k: v for k, v in changes.items() if current.settings[k] != v}
+        if changed:
+            current.settings.update(changed)
+            for key in changed:
                 current.field_revisions[key] += 1
-        db.execute("UPDATE library SET settings=?, revisions=? WHERE library_id=?", (
-            json.dumps(current.settings, ensure_ascii=False),
-            json.dumps(current.field_revisions), library_id,
-        ))
+            db.execute("UPDATE library SET settings=?, revisions=? WHERE library_id=?", (
+                json.dumps(current.settings, ensure_ascii=False),
+                json.dumps(current.field_revisions), library_id,
+            ))
+        if on_save is not None:
+            on_save(db, current.settings)
         yield current
 
 
-def save_settings(directory, library_id, changes, expected, *, expected_file=None):
-    with edit_settings(directory, library_id, changes, expected, expected_file=expected_file) as current:
+def save_settings(directory, library_id, changes, expected, *, expected_file=None, on_save=None):
+    with edit_settings(directory, library_id, changes, expected,
+                       expected_file=expected_file, on_save=on_save) as current:
         return current
 
 

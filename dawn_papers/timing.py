@@ -25,6 +25,11 @@ def validate(advanced):
     return advanced
 
 
+def check_morning(prefs, reading_time):
+    if prefs is not None and prefs["morning"] >= reading_time:
+        raise SetupError("invalid_input", "清晨更新须早于目标阅读时间，请调整时间或关闭自定义。")
+
+
 def preferences(db):
     if jobs._table(db, "timing"):
         row = db.execute("SELECT body FROM timing WHERE id=1").fetchone()
@@ -131,6 +136,7 @@ def change(manager, body):
     if action == "save":
         prefs = validate(body["advanced"])
         with manager.library(epoch, writable=True) as (db, _, lib):
+            check_morning(prefs, lib.settings["reading_time"])
             _save(db, prefs)
             return describe(manager, lib.settings, prefs)
     if not svc.official:

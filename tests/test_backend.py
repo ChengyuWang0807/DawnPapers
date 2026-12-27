@@ -201,10 +201,12 @@ class BackendTests(unittest.TestCase):
             finally:
                 release.set()
                 first.result()
-        self.send("/setup/confirm", body | {"settings": {}}, 409, "pick_invalid")
         self.assertEqual(self.read(), original)
         self.picker.side_effect = None
-        _, body = self.select_target(target)
+        self.picker.return_value = self.folder
+        self.assertEqual(self.pick()["result"], "current")
+        self.picker.return_value = self.base
+        self.assertEqual(self.pick()["result"], "blocked")
         switched = self.send("/setup/confirm", body | {"settings": {"append_count": 7}})
         self.assertEqual(switched["settings"], store.DEFAULTS | {"append_count": 7})
         self.assertEqual(self.read(), switched)
@@ -447,20 +449,131 @@ class BackendTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.boot, cleared)
 
-    def test_s2_cancel_and_blocked_invalidate_previous_selection(self):
+    def test_s2_cancel_and_blocked_preserve_previous_selection(self):
         first = self.creation()
         self.picker.return_value = None
         self.pick(204)
-        self.send("/setup/confirm", first, 409, "pick_invalid")
         self.assertEqual(list(self.folder.iterdir()), [])
-        file = self.folder / "note.txt"
+        other = self.base / "其他"
+        other.mkdir()
+        file = other / "note.txt"
         file.write_bytes(b"keep")
-        self.picker.return_value = self.folder
+        self.picker.return_value = other
         blocked = self.pick()
         self.assertEqual(blocked["result"], "blocked")
         self.assertNotIn("pick_id", blocked)
         self.assertEqual(file.read_bytes(), b"keep")
         self.assertFalse(self.config.exists())
+        self.assertEqual(self.send("/setup/confirm", first)["display_path"], str(self.folder))
+
+    def test_new_valid_pick_replaces_previous_preview(self):
+        self.create()
+        target = self.base / "B"
+        target.mkdir()
+        store.create_library(target, store.DEFAULTS)
+        _, old = self.select_target(target, "old")
+        _, fresh = self.select_target(target, "fresh")
+        self.send("/setup/confirm", old, 409, "pick_invalid")
+        self.picker.return_value = None
+        self.pick(204)
+        result = self.send("/setup/confirm", fresh | {"changes": {"append_count": 6}})
+        self.assertEqual(result["settings"]["append_count"], 6)
+
+    def advanced(self):
+        raw, _ = self.request("GET", "/schedule?epoch=" + self.epoch)
+        return json.loads(raw)["advanced"]
+
+    def test_atomic_advanced_settings_and_conflict(self):
+        original = self.create()
+        prefs = dict(evening="21:30", morning="08:45", retries=2, retry_minutes=15)
+        body = dict(library_epoch=self.epoch, operation_id="both", advanced=prefs,
+                    expected_advanced=None, changes={"reading_time": "09:00"},
+                    field_revisions={"reading_time": 1})
+        saved = self.send("/settings", body)
+        self.assertEqual(saved["field_revisions"], original["field_revisions"] | {"reading_time": 2})
+        self.assertEqual(self.send("/settings", body), saved)
+        self.start()
+        self.assertEqual(self.advanced(), prefs)
+        self.send("/settings", body | dict(operation_id="stale", advanced=None,
+                  changes={"notify": False}, field_revisions={"notify": 1}), 409, "field_conflict")
+        self.send("/settings", body | dict(operation_id="stale-time", advanced=None,
+                  expected_advanced=prefs), 409, "field_conflict")
+        self.assertEqual(self.read(), saved)
+        self.assertEqual(self.advanced(), prefs)
+        self.edit()
+        self.assertEqual(self.advanced(), prefs)
+        before = self.read()
+        clear = body | dict(operation_id="clear", changes={}, field_revisions={},
+                            expected_advanced=prefs, advanced=None)
+        self.assertEqual(self.send("/settings", clear), before)
+        self.assertIsNone(self.advanced())
+
+    def test_advanced_validation_and_early_default(self):
+        ready = self.create()
+        prefs = dict(evening="21:30", morning="07:30", retries=2, retry_minutes=15)
+        basic = dict(library_epoch=self.epoch, operation_id="adv", changes={}, field_revisions={})
+        for fields in ({}, {"advanced": None}, {"expected_advanced": None},
+                       dict(advanced=prefs, expected_advanced=dict(prefs, retries=True)),
+                       *(dict(advanced=dict(prefs, morning=m), expected_advanced=None)
+                         for m in ("08:30", "08:31", "abc"))):
+            self.send("/settings", basic | fields, 422, "invalid_input")
+        self.assertEqual(self.send("/settings", basic | dict(advanced=prefs, expected_advanced=None)), ready)
+        change = basic | dict(operation_id="early", changes={"reading_time": "00:30"},
+                              field_revisions={"reading_time": 1})
+        self.send("/settings", change, 422, "invalid_input")
+        self.assertEqual(self.read(), ready)
+        saved = self.send("/settings", change | dict(advanced=None, expected_advanced=prefs))
+        self.assertEqual(saved["settings"]["reading_time"], "00:30")
+        self.assertIsNone(self.advanced())
+
+    def test_advanced_failure_rolls_back_both_writes(self):
+        before = self.create()
+        from dawn_papers import timing
+        original = timing._save
+
+        def fail(db, prefs):
+            original(db, prefs)
+            raise sqlite3.OperationalError("模拟磁盘错误")
+
+        body = self.data["edit"] | dict(library_epoch=self.epoch, expected_advanced=None,
+            advanced=dict(evening="21:30", morning="07:30", retries=2, retry_minutes=15))
+        with patch.object(timing, "_save", fail):
+            self.send("/settings", body, 503, "unavailable")
+        self.assertEqual(self.read(), before)
+        self.assertIsNone(self.advanced())
+
+    def test_existing_conflicting_morning_can_be_read_repaired_or_cleared(self):
+        from dawn_papers import timing
+
+        self.create()
+        old = dict(evening="22:00", morning="09:00", retries=2, retry_minutes=15)
+        fixed = dict(old, morning="08:00")
+        for op, value in (("repair", fixed), ("clear", None)):
+            with store.open_library(self.folder, writable=True) as (db, _):
+                timing._save(db, old)
+            self.assertEqual(self.advanced(), old)
+            self.send("/settings", dict(library_epoch=self.epoch, operation_id=op,
+                      changes={}, field_revisions={}, expected_advanced=old, advanced=value))
+            self.assertEqual(self.advanced(), value)
+
+        self.send("/schedule", dict(library_epoch=self.epoch, action="save", advanced=old),
+                  422, "invalid_input")
+        self.assertIsNone(self.advanced())
+
+    def test_switch_cannot_move_reading_before_target_morning(self):
+        from dawn_papers import timing
+
+        original = self.create()
+        target = self.base / "B"
+        target.mkdir()
+        other = store.create_library(target, store.DEFAULTS)
+        with store.open_library(target, writable=True) as (db, _):
+            timing._save(db, dict(evening="22:00", morning="07:00", retries=2, retry_minutes=15))
+        _, body = self.select_target(target)
+        self.send("/setup/confirm", body | {"changes": {"reading_time": "06:30"}}, 422, "invalid_input")
+        self.assertEqual(self.read(), original)
+        self.assertEqual(store.inspect_library(target), other)
+        self.send("/setup/confirm", body | {"changes": {"reading_time": "07:01"}})
 
     def test_s3_directory_changed(self):
         confirm = self.creation()

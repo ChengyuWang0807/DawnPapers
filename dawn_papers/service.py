@@ -49,6 +49,27 @@ def _valid_id(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _timing_update(body):
+    """只在修改时间时核对最终组合，旧库仍可读取、修正或关闭原有自定义时间。"""
+    paired = "advanced" in body
+    if not paired and "reading_time" not in body["changes"]:
+        return None
+    from . import timing
+
+    desired = timing.validate(body.get("advanced"))
+    expected = timing.validate(body.get("expected_advanced"))
+
+    def apply(db, settings):
+        current = timing.preferences(db)
+        if paired and current != expected:
+            raise store.FieldConflict
+        timing.check_morning(desired if paired else current, settings["reading_time"])
+        if paired and current != desired:
+            timing._save(db, desired)
+
+    return apply
+
+
 def _feedback_changes(card_id, body):
     fields = {"favorite", "interest"} & body.keys()
     expected = body.get("field_revisions")
@@ -319,7 +340,6 @@ class SetupService:
         try:
             with self.lock:
                 self._require(epoch)
-                self.selection = None
             try:
                 chosen = self.picker()
             except Exception as exc:
@@ -336,6 +356,7 @@ class SetupService:
                             "message": "请选择独立的空目录或可识别的朝闻道资料库。"}
                 if location and preview.path == Path(location["path"]):
                     return {"result": "current", "display_path": str(preview.path)}
+                # 只有新的有效目标才替换原预览，确认时仍重新核对目录身份及版本。
                 pick_id = _id()
                 self.selection = (pick_id, epoch, preview, location)
                 return {"result": "existing" if preview.library else "empty",
@@ -403,7 +424,8 @@ class SetupService:
         location = {"path": str(preview.path), "library_id": library.library_id,
                     "library_epoch": _id()}
         transaction = (store.edit_settings(preview.path, library.library_id, body["changes"],
-                                           library.field_revisions, expected_file=library.file_id)
+                                           library.field_revisions, expected_file=library.file_id,
+                                           on_save=_timing_update(body))
                        if "changes" in body else nullcontext(library))
         published = False
         try:
@@ -430,15 +452,16 @@ class SetupService:
 
     def _patch(self, body, location):
         changes, expected = body.get("changes"), body.get("field_revisions")
-        if (set(body) != {"changes", "field_revisions", "library_epoch", "operation_id"}
-                or not changes or not store.valid_settings(changes, partial=True)
+        keys = {"changes", "field_revisions", "library_epoch", "operation_id"}
+        if (set(body) not in (keys, keys | {"advanced", "expected_advanced"})
+                or (not changes and "advanced" not in body) or not store.valid_settings(changes, partial=True)
                 or not isinstance(expected, dict) or expected.keys() != changes.keys()
                 or any(type(v) is not int or v < 0 for v in expected.values())):
             raise SetupError("invalid_input")
         path = Path(location["path"])
         try:
             library = store.save_settings(path, location["library_id"], changes, expected,
-                                          expected_file=self._binding[1])
+                                          expected_file=self._binding[1], on_save=_timing_update(body))
         except store.FieldConflict as exc:
             raise SetupError("field_conflict") from exc
         return _ready(location, library)
