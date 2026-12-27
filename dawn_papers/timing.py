@@ -62,16 +62,25 @@ def authorized(config):
     return state.get("enabled") is True and state.get("program") == _program()
 
 
+def _previous(config):
+    try:
+        state = _installed(config)
+    except OSError as exc:
+        raise SetupError("unavailable", "无法核对本机计划配置，未修改系统计划。") from exc
+    return state.get("program") if state.get("enabled") is True else None
+
+
 def _remember(config, data):
     import tempfile
-    data = dict(data, program=_program())
+    text = jobs._json(dict(data, program=_program()))
     with tempfile.NamedTemporaryFile(dir=config, delete=False) as output:
         path = Path(output.name)
     try:
-        path.write_text(jobs._json(data), encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
         os.replace(path, config / "schedule.json")
-    finally:
+    except OSError:
         path.unlink(missing_ok=True)
+        raise
 
 
 def describe(manager, settings, prefs, *, actual=None):
@@ -79,7 +88,8 @@ def describe(manager, settings, prefs, *, actual=None):
     state = _installed(svc.config_dir) if svc.official else {}
     enabled = bool(state.get("enabled")) if actual is None else bool(actual.get("enabled"))
     same_program = state.get("program") == _program()
-    synced = enabled and same_program and state.get("spec") == _spec(settings, prefs)
+    synced = (enabled and state.get("enabled") is True and same_program
+              and state.get("spec") == _spec(settings, prefs))
     result = dict(official=svc.official, enabled=enabled, synced=synced, next_run=None, advanced=prefs)
     if not svc.official:
         result["status"] = "独立体验环境，系统计划未启用"
@@ -103,7 +113,8 @@ def describe(manager, settings, prefs, *, actual=None):
 
 def get(manager, epoch, *, check=True):
     svc = manager.service
-    actual = windows_tasks.status(svc.config_dir) if svc.official and check else None
+    actual = (windows_tasks.status(svc.config_dir, previous=_previous(svc.config_dir))
+              if svc.official and check else None)
     with manager.library(epoch) as (db, _, lib):
         return describe(manager, lib.settings, preferences(db), actual=actual)
 
@@ -126,14 +137,18 @@ def change(manager, body):
         raise SetupError("forbidden", "体验环境不会更改系统计划。")
     with manager.library(epoch) as (db, _, lib):
         prefs = preferences(db)
+        previous = _previous(svc.config_dir)
+
+        def commit():
+            _remember(svc.config_dir, dict(enabled=action == "install", spec=_spec(lib.settings, prefs)))
+
         if action == "install":
             if not lib.settings["auto_run"] or not lib.settings["directions"]:
                 raise SetupError("invalid_input", "请先开启自动运行并至少选一个方向，再启用计划。")
             state = windows_tasks.install(svc.config_dir, sys.executable, service.ROOT,
-                                          lib.settings, advanced=prefs)
+                                          lib.settings, advanced=prefs, previous=previous, commit=commit)
         else:
-            state = windows_tasks.remove(svc.config_dir)
+            state = windows_tasks.remove(svc.config_dir, previous=previous, commit=commit)
         if not state.get("ok"):
             raise SetupError("unavailable", state["message"])
-        _remember(svc.config_dir, dict(enabled=bool(state["enabled"]), spec=_spec(lib.settings, prefs)))
         return describe(manager, lib.settings, prefs, actual=state)
