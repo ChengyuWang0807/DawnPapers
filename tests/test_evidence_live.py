@@ -251,6 +251,27 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(row["event_at"])
         self.assertNotIn("already reset", refs[0]["excerpt"])
 
+    def test_post_batch_reserves_both_products_without_promoting_index_dates(self):
+        def lead(seq, product="Codex", author="thsottiaux"):
+            key = str(1900000000000000000 + seq * (1 << 22))
+            return dict(source_id="X", product=product, verification="pending", external_id=key,
+                        url=f"https://x.com/{author}/status/{key}", listed_day=f"2026-12-{28-seq:02d}")
+
+        older, second, third, newest = [lead(i) for i in (1, 3, 4, 6)]
+        google = lead(2, "Antigravity", "_mohansolo")
+        claude = lead(5, "Claude", "ClaudeDevs")
+        rows = [older, google, second, third, claude, newest, dict(newest),
+                lead(7, author="unmonitored"), dict(newest, external_id=lead(8)["external_id"]),
+                dict(google, url="https://x.com.invalid/t/status/123"),
+                dict(google, url="https://x.com/antigravity/status/123", external_id="123"), {}]
+        before = json.dumps(rows)
+        self.assertEqual(evidence.post_batch(rows), [newest, google, claude, third])
+        self.assertEqual(evidence.post_batch([older, second, newest, third]), [newest, third, second, older])
+        self.assertEqual(evidence.post_batch([google, dict(google)]), [google])
+        self.assertEqual(evidence.post_batch(rows[-5:]), [])
+        self.assertEqual(json.dumps(rows), before)
+        self.get.assert_not_called()
+
     def test_post_requires_exact_author_and_permalink(self):
         url = "https://x.com/thsottiaux/status/1900000000000000001"
         row = dict(material="product", source_id="X", event_id="p3", url=url,

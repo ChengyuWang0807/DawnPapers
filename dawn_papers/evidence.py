@@ -261,14 +261,42 @@ def _reset_phase(text, author):
     raise ValueError("缺少明确的公告原文")
 
 
+def _post_link(row):
+    url = row.get("url")
+    if not isinstance(url, str):
+        return None
+    match = re.fullmatch(r"https://x\.com/(\w+)/status/(\d{17,19})", url)
+    if (match and match[2] == row.get("external_id") and
+            match[1].lower() in {"thsottiaux", "openai", "claudedevs", "claudeai",
+                                 "_mohansolo", "kevinhou22", "antigravity"}):
+        return match
+    return None
+
+
+def post_batch(originals):
+    """X 编号高位仅用于预排。保留两类重点产品的最新线索，其余共用四条核验预算。"""
+    posts = {}
+    for row in originals:
+        match = _post_link(row)
+        if match:
+            posts.setdefault(int(match[2]), row)
+    priority, others = {}, []
+    for key in sorted(posts, reverse=True):
+        row = posts[key]
+        product = str(row.get("product", "")).strip().casefold()
+        if product in ("codex", "antigravity") and product not in priority:
+            priority[product] = row
+        else:
+            others.append(row)
+    return [*priority.values(), *others][:4]
+
+
 def _post(candidate, cancelled):
     """索引只用于发现。公开嵌入原文不可读时，不沿用聚合站文案。"""
+    match = _post_link(candidate)
+    if not match:
+        raise ValueError("非监测账号或编号异常")
     url = candidate["url"]
-    match = re.fullmatch(r"https://x\.com/(\w+)/status/(\d+)", url)
-    if (not match or match[2] != candidate["external_id"] or
-            match[1].lower() not in {"thsottiaux", "openai", "claudedevs", "claudeai",
-                                     "_mohansolo", "kevinhou22", "antigravity"}):
-        raise ValueError("非监测账号")
     data = json.loads(net.get("https://publish.x.com/oembed?" +
                               urlencode({"url": url, "omit_script": "true"}), cancelled))
     if not re.fullmatch(r"https://(?:twitter|x)\.com/" + match[1], data["author_url"], re.I):
@@ -277,8 +305,8 @@ def _post(candidate, cancelled):
     canonical = re.compile(r"https://(?:twitter|x)\.com/" + match[1] + "/status/" + match[2]
                            + r"(?:\?[^\"'\s<>]*)?", re.I)
     links = re.findall(r"""<a\b[^>]*?\bhref=["']([^"']+)["']""", body, re.I)
-    if (not canonical.fullmatch(data.get("url", "")) or not 17 <= len(match[2]) <= 19
-            or not links or not canonical.fullmatch(links[-1])):
+    if (not canonical.fullmatch(data.get("url", "")) or not links
+            or not canonical.fullmatch(links[-1])):
         raise ValueError("原帖不一致")
     text = net.Text(body, lambda t, a: t == "p").text()
     phase = _reset_phase(text, match[1].lower())
