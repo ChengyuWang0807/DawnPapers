@@ -46,6 +46,56 @@ class CollectTests(unittest.TestCase):
             _advance(progress, report)
         self.assertEqual(progress[daily.channel]["end"], "2026-06-04T00:00:00+08:00")
 
+    def test_bad_today_does_not_hide_older_boards_or_advance_cursor(self):
+        from dawn_papers.publication_cache import _advance
+
+        daily = next(iter(collect._sources([])))
+        now = NOW.replace(hour=0, minute=1)
+        with patch.object(net, "get", side_effect=[
+            HTTPError(daily.url, 400, "bad request", {}, None),
+            json.dumps([{"paper": PAPER}]), b"[]", b"[]",
+        ]) as get:
+            rows, report = collect._read(daily, now, {}, False, lambda: False)
+        self.assertEqual([call.args[0][-2:] for call in get.call_args_list], ["12", "11", "10", "09"])
+        self.assertEqual([r["list_day"] for r in rows], ["2026-06-11"])
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["count"], 1)
+        self.assertIn("HTTP 400", report["message"])
+        self.assertEqual(report["gaps"], [["2026-06-12T00:00:00+08:00", now.isoformat()]])
+        self.assertIsNone(report["covered"])
+        state = {}
+        _advance(state, report)
+        self.assertIsNone(state[daily.channel]["end"])
+
+    def test_failed_dates_clip_to_window_and_valid_empty_days_still_count(self):
+        daily = next(iter(collect._sources([])))
+        with patch.object(net, "get", side_effect=[b"[]", b"bad json", b"[]", TimeoutError]):
+            rows, report = collect._read(daily, NOW, {}, False, lambda: False)
+        self.assertEqual(rows, [])
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["gaps"], [
+            ["2026-06-09T08:00:00+08:00", "2026-06-10T00:00:00+08:00"],
+            ["2026-06-11T00:00:00+08:00", "2026-06-12T00:00:00+08:00"],
+        ])
+        with patch.object(net, "get", side_effect=TimeoutError) as network:
+            _, failed = collect._read(daily, NOW, {}, False, lambda: False)
+        self.assertEqual(network.call_count, 4)
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["gaps"], [failed["requested"]])
+        self.assertIsNone(failed["covered"])
+
+    def test_offline_skipped_days_and_failed_day_are_both_reported(self):
+        daily = next(iter(collect._sources([])))
+        start = datetime.fromisoformat("2026-06-04T00:00:00+08:00")
+        with patch.object(net, "get", side_effect=[b"[]", TimeoutError, b"[]"]):
+            _, report = collect._read(daily, NOW, {}, False, lambda: False, (start, NOW))
+        self.assertEqual(report["status"], "partial")
+        self.assertIsNone(report["covered"])
+        self.assertEqual(report["gaps"], [
+            [start.isoformat(), "2026-06-10T00:00:00+08:00"],
+            ["2026-06-11T00:00:00+08:00", "2026-06-12T00:00:00+08:00"],
+        ])
+
     def test_midnight_is_exclusive_and_future_listings_are_skipped(self):
         daily = next(iter(collect._sources([])))
         midnight = NOW.replace(hour=0)
