@@ -154,6 +154,56 @@ class TaskTests(unittest.TestCase):
           assert(document.documentElement.scrollWidth<=innerWidth,"小屏无横向溢出");
         """, "taskReplies.push(state);", width=520)
 
+    def test_switch_job_while_syncing_and_old_retry(self):
+        self.run_reader("""
+          const next={...job,job_id:"next",stage:"另一项任务"};
+          const fetchMock=window.fetch;
+          let release;
+          window.fetch=async (path,options)=>{
+            if(path==="/bootstrap") await new Promise(resolve=>release=resolve);
+            return fetchMock(path,options);
+          };
+          Object.defineProperty(document,"hidden",{value:false,configurable:true});
+          taskReplies.push({...state,revision:2,job:next});
+          responses.push(ready,updated);
+          document.dispatchEvent(new Event("visibilitychange")); await settle();
+          assert($("task-stop").disabled && $("task-stage").innerText.includes(next.stage),"换任务先锁住旧操作");
+          $("task-stop").click(); release(); await settle();
+          assert(!$("task-stop").disabled && taskCalls.every(c=>c.method==="GET"),"未误停新任务");
+          taskReplies.push({...state,revision:2,job:{...next,status:"cancelled",retryable:false}});
+          document.dispatchEvent(new Event("visibilitychange")); await settle();
+          $("task-retry").click();
+          assert($("task-retry").hidden && $("task-info").textContent.includes("旧任务无法重试") &&
+                 taskCalls.every(c=>c.method==="GET"),"旧库任务不可重试");
+        ""","taskReplies.push({...state,job});")
+
+    def test_slow_append_merges_feedback_in_both_orders(self):
+        self.run_reader("""
+          const mark=(id,key)=>find('[data-card-id="'+id+'"] button[value="'+key+'"]');
+          const fetchMock=window.fetch;
+          let finishPDF,finishPatch;
+          window.fetch=async (path,options)=>{
+            const result=await fetchMock(path,options);
+            if(path.startsWith("/assets/pdf-espa?")) await new Promise(resolve=>finishPDF=resolve);
+            if(path==="/feedback/k-r") await new Promise(resolve=>finishPatch=resolve);
+            return result;
+          };
+          const saved={card_id:"k-p",favorite:true,interest:null,field_revisions:{favorite:1,interest:0}};
+          updated.feedback={"k-p":{card_id:"k-p",favorite:false,interest:"interested",
+                                   field_revisions:{favorite:0,interest:2}}};
+          taskReplies.push(done,{...state,revision:2,job:done});
+          responses.push(ready,updated,saved,{...saved,card_id:"k-r"});
+          $("append").click(); await settle();
+          mark("k-p","favorite").click(); await settle();
+          mark("k-r","favorite").click(); await settle();
+          finishPDF(); await settle(); finishPatch(); await settle();
+          for(const [id,key] of [["k-p","favorite"],["k-p","interested"],["k-r","favorite"]])
+            assert(mark(id,key).getAttribute("aria-pressed")==="true","刷新合并已保存的 "+id+" "+key);
+          responses.push({...updated.feedback["k-p"],field_revisions:{favorite:2,interest:2}});
+          mark("k-p","favorite").click(); await settle();
+          assert(!last().data.favorite && last().data.field_revisions.favorite===1,"再次操作沿用最新字段修订");
+        ""","taskReplies.push(state);")
+
     def test_view_new_after_failed_turn_reloads_the_target_day(self):
         self.run_reader("""
           $("task-recent").click();
@@ -161,9 +211,18 @@ class TaskTests(unittest.TestCase):
           await click("older","timeout");
           assert($("days").value===past && !$("stories").childElementCount &&
                  $("paper-status").innerText.includes("无法读取"),"往期读取失败不保留旧正文");
-          await click("task-view",updated);
+          const fetchMock=window.fetch;
+          let release,reads=0;
+          window.fetch=async (path,options)=>{
+            if(path.startsWith("/issues/")) { reads++; await new Promise(resolve=>release=resolve); }
+            return fetchMock(path,options);
+          };
+          responses.push(updated);
+          $("task-view").click(); $("task-view").click(); await settle();
+          assert(reads===1 && $("task-view").disabled,"定位未完成时不重复读取");
+          release(); await settle();
           assert(last().path==="/issues/"+day+"?epoch=e1" && $("days").value===day &&
-                 $("date").textContent===day.replaceAll("-",".") && $("sources").value==="X" &&
+                 !$("append").disabled && $("date").textContent===day.replaceAll("-",".") && $("sources").value==="X" &&
                  $("task-view").innerText.includes("清除筛选"),"先取回新增所在期，保留筛选");
           $("task-view").click(); await settle();
           assert($("days").value===day && document.activeElement.dataset.cardId==="new" &&

@@ -299,6 +299,20 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     return Object.hasOwn(issue.feedback ?? {}, id) ? issue.feedback[id] : undefined;
   }
 
+  // 追加回读和反馈保存可能乱序返回，收藏与兴趣按各自的修订号合并。
+  function mergeFeedback(id, saved) {
+    const current = feedbackFor(id);
+    const merged = {...saved, field_revisions:{...saved.field_revisions}};
+    for (const field of ["favorite", "interest"]) {
+      if (current?.field_revisions?.[field] > (merged.field_revisions[field] ?? 0)) {
+        merged[field] = current[field];
+        merged.field_revisions[field] = current.field_revisions[field];
+      }
+    }
+    (issue.feedback ??= {})[id] = merged;
+    return merged;
+  }
+
   let warning = "";
   function warn(text) {
     if (!text || text === warning || expired) return;
@@ -364,13 +378,14 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     const displayed = issue;
     try {
       const saved = await saveFeedback(id, before, changes);
-      if (issue === displayed && root.hidden) {
-        (issue.feedback ??= {})[id] = saved;
-        if ((before.interest === "dismissed") !== (saved.interest === "dismissed")) filter();
+      if (issue?.day === displayed.day && root.hidden) {
+        const merged = mergeFeedback(id, saved);
+        if (issue !== displayed || (before.interest === "dismissed") !== (merged.interest === "dismissed")) filter();
+        return merged;
       }
       return saved;
     } catch (error) {
-      if (issue === displayed && root.hidden && error.status === 409 && error.code !== "stale_library") {
+      if (issue?.day === displayed.day && root.hidden && error.status === 409 && error.code !== "stale_library") {
         const current = position();
         await turn(days.indexOf(current.day), current);
       }
@@ -547,7 +562,9 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       if (key !== generation) return;
       // 追加过程中仍可滚动、筛选和翻期，替换前才记录实际在读的卡片。
       if (background) restore = position();
+      const previous = issue?.day === day ? issue.feedback : null;
       [issue, evidence] = loaded;
+      for (const [id, saved] of Object.entries(previous ?? {})) mergeFeedback(id, saved);
       warn(issue.notice);
       if (day === preparedDay) preparedDay = null;
       const counts = new Map();

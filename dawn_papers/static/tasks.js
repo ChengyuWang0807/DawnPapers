@@ -30,12 +30,13 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   const eligibleDay = value => value.draft
     ? Date.parse(value.day) - Date.parse(state.today) === 86400000
     : value.day === state.today;
-  const retryTime = () => waiting() && job.automatic !== false && Number.isFinite(Date.parse(job.next_retry_at))
+  const retryTime = () => waiting() && job.retryable !== false && job.automatic !== false && Number.isFinite(Date.parse(job.next_retry_at))
     ? job.next_retry_at : null;
   const paused = () => settings.directions?.length === 0;
   const hasDraft = () => state && prepared() === state.today;
   let state, job, timer, busy = false, expired = false, pending, sequence = 0;
   let blocked = false, dismissed = false, compact = false, needsClear = false;
+  let switching = false, locating = false;
 
   function checkTopic() {
     const text = topic.value.trim();
@@ -73,7 +74,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     append.hidden = form.hidden = !current && !(state && daily !== undefined && needsTopic);
     $("topic-required").hidden = !paused();
     caption();
-    for (const el of [update, append, create]) el.disabled = busy || running() || expired || blocked;
+    for (const el of [update, append, create]) el.disabled = busy || switching || running() || expired || blocked;
     count.disabled = topic.disabled = append.disabled;
     $("task-refresh").hidden = expired || !blocked;
     $("task-refresh").disabled = busy;
@@ -84,7 +85,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (panel.hidden) return;
     const kind = job?.brief_target ? "重置核验" : job?.action === "append" ? "追加" : "出刊";
     const status = {running:"进行中", done:"已完成", failed:"失败", cancelled:"已停止", retry_wait:"等待重试"};
-    const retry = ["retry_wait","failed","cancelled"].includes(job?.status) && eligibleDay(job);
+    const stopped = ["retry_wait","failed","cancelled"].includes(job?.status);
+    const retry = stopped && job.retryable !== false && eligibleDay(job);
     toggle.textContent = (job ? kind + " · " + status[job.status] : "出刊任务") +
       (compact ? retry ? "　展开重试" : "　展开" : "　收起");
     $("task-stage").textContent = busy ? "正在确认操作…" : [job?.day, job?.stage].filter(Boolean).join(" · ");
@@ -102,6 +104,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     $("task-count").textContent = counts.join(" · ");
     const gap = job?.target - job?.saved;
     const detail = [job?.message, job?.reason, ...(job?.warnings ?? [])];
+    if (stopped && job.retryable === false) detail.unshift("资料库已切换，旧任务无法重试。请在当前库发起新任务。");
     if (job?.status === "done" && !job.saved && !job.briefs && !detail.some(Boolean)) {
       detail.push("本次没有新增内容。");
     }
@@ -133,7 +136,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     $("task-view").textContent = needsClear ? "清除筛选并查看" : "查看新增内容 →";
     $("task-close").hidden = active() || busy;
     for (const el of panel.querySelectorAll(".task-actions button")) {
-      el.disabled = busy || (blocked && !["task-read", "task-close"].includes(el.id));
+      el.disabled = busy || switching || (locating && el.id === "task-view") ||
+        (blocked && !["task-read", "task-close"].includes(el.id));
     }
   }
 
@@ -172,6 +176,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
 
   function accept(result) {
     if (result?.status === "retry_wait" && !eligibleDay(result)) result = null;
+    // 任务对象换了就立即更新小窗，正文同步完成前不让旧按钮操作新任务。
+    if (!busy && job && (result?.job_id !== job.job_id || result?.status !== job.status)) switching = true;
     if (result?.job_id !== job?.job_id) {
       expanded = needsClear = dismissed = false;
       compact = !busy && !["running","retry_wait","failed"].includes(result?.status);
@@ -180,6 +186,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (dismissed && active()) dismissed = compact = false;
     blocked = false;
     $("task-error").textContent = "";
+    if (switching) redraw();
   }
 
   async function receive(result) {
@@ -226,13 +233,14 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       if (poll && [404,409].includes(error.status) && error.code !== "stale_library") return read(false, true);
       fail(error);
     } finally {
-      if (key === sequence) { redraw(); later(); }
+      if (key === sequence) { switching = false; redraw(); later(); }
     }
   }
 
   async function submit(action) {
-    if (expired || busy || !state) return;
+    if (expired || busy || switching || !state) return;
     const start = action === "append" || action === "generate";
+    if (!start && (!job || (action === "retry" && job.retryable === false))) return;
     if (start && (running() || blocked)) return;
     const path = start ? "/tasks" : jobPath(job) + "/" + action;
     const data = {library_epoch:epoch};
@@ -259,7 +267,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       if (!start && waiting()) {
         const selected = job;
         await refresh(sequence);
-        if (expired || !waiting() || job.job_id !== selected.job_id || job.attempt !== selected.attempt) {
+        if (expired || !waiting() || job.job_id !== selected.job_id || job.attempt !== selected.attempt ||
+            (action === "retry" && job.retryable === false)) {
           pending = null;
           return;
         }
@@ -303,15 +312,21 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   $("task-stop").onclick = () => submit("cancel");
   $("task-retry").onclick = () => submit("retry");
   $("task-view").onclick = async () => {
-    if (busy || expired) return;
+    if (busy || switching || locating || expired || !job) return;
     const selected = job;
+    locating = true;
+    redraw();
     try {
       const visible = await view(selected, needsClear);
       if (selected !== job || expired) return;
       needsClear = !visible;
       compact = visible;
+    } catch (error) {
+      if (selected === job && !expired) fail(error);
+    } finally {
+      locating = false;
       redraw();
-    } catch (error) { fail(error); redraw(); }
+    }
   };
   update.onclick = () => hasDraft() ? readToday(state.today) : submit("generate");
   create.onclick = () => state.revision || hasDraft() ? readToday(state.today) : submit("generate");
