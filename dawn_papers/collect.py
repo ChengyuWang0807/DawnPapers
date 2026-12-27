@@ -200,22 +200,59 @@ def _windows(feed, now, cursors):
     return [None]
 
 
+def _daily(feed, now, start, until, stop, limit, result):
+    """按自然日独立查榜，日期边界裁到本次请求，失败和未查区间都不推进游标。"""
+    rows, errors, gaps = [], [], []
+    successes = 0
+    right = until
+    for _ in range(limit):
+        if right <= start:
+            break
+        midnight = (right - timedelta(microseconds=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        left = max(start, midnight)
+        day = midnight.date().isoformat()
+        try:
+            net.check(stop)
+            for row in feed.parse(net.get(feed.url + day, stop)):
+                net.check(stop)
+                if any(row.get(k) and datetime.fromisoformat(row[k]) >= now
+                       for k in ("listed_at", "published_at")):
+                    continue
+                row.update(list_day=day, discovered_via=[feed.channel], discovered_at=now.isoformat())
+                rows.append(row)
+            successes += 1
+        except Exception as exc:
+            errors.append(f"{day} {_message(exc)}")
+            gaps.append((left, right))
+        right = left
+    if right > start:
+        gaps.append((start, right))
+    if gaps:
+        for left, right in reversed(gaps):
+            if result["gaps"] and result["gaps"][-1][1] == left.isoformat():
+                result["gaps"][-1][1] = right.isoformat()
+            else:
+                result["gaps"].append([left.isoformat(), right.isoformat()])
+        result.update(status="partial" if successes or rows else "failed",
+                      message="，".join(errors) or "已查近期榜单，下次从断点继续补查")
+    else:
+        result.update(status="complete" if rows else "empty", covered=result["requested"])
+    result["count"] = len(rows)
+    return rows, result
+
+
 def _read(feed, now, cursors, targeted, stop, window=None):
     start, until = window or (_start(feed, now, cursors), now)
-    daily = feed.channel == "HF Papers 日榜"
     requested = [start.isoformat(), until.isoformat()]
     result = dict(channel=feed.channel, source_id=feed.source, requested=requested,
                   covered=None, gaps=[], count=0, status="failed")
+    if feed.channel == "HF Papers 日榜":
+        return _daily(feed, now, start, until, stop, 3 if window else 6, result)
     rows = []
     oldest = None
     missing_date = False
     try:
-        # 榜单按自然日分批取，停机较久时保留未查区间。
         dates = feed.pages
-        if daily:
-            last_day = (until - timedelta(microseconds=1)).date()
-            dates = [(last_day - timedelta(days=i)).isoformat()
-                     for i in range(min((last_day - start.date()).days + 1, 3 if window else 6))]
         failures = []
         for date in dates:
             net.check(stop)
@@ -240,13 +277,7 @@ def _read(feed, now, cursors, targeted, stop, window=None):
                     dt = row.get("published_at")
                 if feed.channel == "回查 · HF Papers 月榜":
                     dt = row.get("listed_at") or row.get("published_at")
-                if daily:
-                    # 日榜按榜单日期补查。投稿时间和上榜时间不能位于本次采集之后。
-                    if any(row.get(k) and datetime.fromisoformat(row[k]) >= now
-                           for k in ("listed_at", "published_at")):
-                        continue
-                    row["list_day"] = date
-                elif not targeted or feed.reset_products:
+                if not targeted or feed.reset_products:
                     if dt:
                         at = datetime.fromisoformat(dt)
                         oldest = min(oldest, at) if oldest else at
@@ -271,12 +302,7 @@ def _read(feed, now, cursors, targeted, stop, window=None):
             result.update(status="partial", gaps=[requested], message=feed.limited)
         elif feed.snapshot:
             result.update(status="complete" if rows else "empty", message="仅本次查询快照，不推进连续覆盖")
-        elif daily and dates[-1] > start.date().isoformat():
-            recent = datetime.fromisoformat(dates[-1]).replace(tzinfo=now.tzinfo)
-            result.update(status="partial", gaps=[[requested[0], recent.isoformat()]],
-                          message="已查近期榜单，下次从断点继续补查")
-        elif (daily and dates[-1] <= start.date().isoformat()) or (
-                not missing_date and oldest and oldest <= start):
+        elif not missing_date and oldest and oldest <= start:
             result.update(status="complete" if rows else "empty", covered=requested)
         else:
             result.update(status="partial", gaps=[requested], message="返回范围不足，未确认完整覆盖")
