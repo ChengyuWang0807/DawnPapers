@@ -463,6 +463,41 @@ class FrontendTests(unittest.TestCase):
           responses.splice(0, 1, sample.ready, sample.issue);
         """)
 
+    def test_daily_feedback_and_restore(self):
+        self.exercise("""
+          const order = () => [...$("stories").children].map(x => x.dataset.cardId).join();
+          const control = key => $("stories").querySelector('[data-card-id="k-p"] button[value="' + key + '"]');
+          const state = {card_id:"k-p", favorite:true, interest:null,
+                         field_revisions:{favorite:1, interest:0}};
+          async function save(key, reply) {
+            responses.push(structuredClone(reply));
+            const btn = control(key);
+            btn.click(); btn.click();
+            await new Promise(resolve => setTimeout(resolve, 10));
+            assert(!responses.length && last().method === "PATCH" && last().path === "/feedback/k-p",
+                   "保存到原卡");
+            assert(last().data.library_epoch === "e1" && last().token === sessionToken, "当前库校验");
+          }
+          await save("favorite", state);
+          assert(last().data.favorite && last().data.field_revisions.favorite === 0 &&
+                 !("interest" in last().data) && calls.length===3, "独立收藏且防双击");
+          state.interest = "dismissed"; state.field_revisions.interest++;
+          await save("dismissed", state);
+          assert(order()==="k-r,k-x,k-p" && control("favorite").getAttribute("aria-pressed")==="true",
+                 "不感兴趣移到全期末尾，保留收藏");
+          assert(control("dismissed").getAttribute("aria-pressed")==="true", "已标为不感兴趣");
+          state.interest = null; state.field_revisions.interest++;
+          await save("dismissed", state);
+          assert(order()==="k-p,k-r,k-x" && last().data.interest===null &&
+                 last().data.field_revisions.interest===1, "撤销还原刊序");
+          await save("favorite", {code:"unavailable", message:"保存失败"});
+          assert(!$("reader-notice").hidden && control("favorite").getAttribute("aria-pressed")==="true",
+                 "失败不能误报取消收藏");
+        """, query="", startup="""
+          sample.ready.issue_days = [sample.issue.day];
+          responses.splice(0, 1, sample.ready, sample.issue);
+        """)
+
     def test_reader_empty_and_settings(self):
         self.exercise("""
           assert(!$("paper").hidden && $("paper-status").innerText.includes("还没有日报"), "空库");

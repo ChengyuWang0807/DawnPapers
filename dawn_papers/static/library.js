@@ -260,7 +260,12 @@ export function openLibrary({root, request, epoch, topics, days, onDetail, onLoc
   }
 
   return {
-    show() { active = true; return refresh(page, position); },
+    show() {
+      active = true;
+      const y = position;
+      if (!y) window.scrollTo(0, 0);
+      return refresh(page, y);
+    },
     hide() { position = window.scrollY; active = false; sequence++; clearTimeout(timer); },
   };
 }

@@ -210,8 +210,7 @@ export async function openReader(days, topics, request, epoch) {
   let issue, evidence, direction = "";
 
   function feedbackFor(id) {
-    return issue.feedback?.[id] ?? {card_id: id, favorite: false, interest: null,
-      field_revisions: {favorite: 0, interest: 0}};
+    return Object.hasOwn(issue.feedback ?? {}, id) ? issue.feedback[id] : undefined;
   }
 
   function report(error) {
@@ -296,6 +295,7 @@ export async function openReader(days, topics, request, epoch) {
     generation++;
     notice.hidden = true;
     root.hidden = get("back-issue").hidden = !inLibrary;
+    if (location.protocol === "http:") history.replaceState(null, "", inLibrary ? "/#library" : "/");
     get("calendar").hidden = inLibrary || !days.length;
     get("daily-view").hidden = inLibrary;
     enter.setAttribute("aria-pressed", String(inLibrary));
@@ -364,7 +364,7 @@ export async function openReader(days, topics, request, epoch) {
     for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.value === direction));
     const cards = issue.cards.filter(card => (!direction || card.direction === direction) &&
       (!sources.value || card.source_id === sources.value));
-    const dismissed = card => feedbackFor(card.card_id).interest === "dismissed";
+    const dismissed = card => feedbackFor(card.card_id)?.interest === "dismissed";
     cards.sort((a, b) => dismissed(a) - dismissed(b));
     stories.replaceChildren(...cards.map((card, i) => story(card, issue.day, evidence, i === 0,
       feedbackFor(card.card_id), updateDaily)));
