@@ -121,6 +121,15 @@ class OfflineNotesTests(unittest.TestCase):
         self.assertIn("版本不符", self.render())
         self.assertNotIn(".pdf", self.render())
 
+    def test_claims_with_ambiguous_target_or_missing_page_stay_plain(self):
+        claim = dict(field="summary", text="1.25 秒", evidence_id="paper")
+        self.card["claims"] = [claim, dict(claim, evidence_id="web")]
+        self.assertIn(self.card["summary"], self.render())
+        self.card["claims"] = [claim]
+        self.paper.update(pdf=None, page=None, warning="原件缺失")
+        self.assertIn(self.card["summary"], self.render())
+        self.assertNotIn("[1.25 秒]", self.render())
+
     def test_untrusted_text_and_private_fields(self):
         self.card.update(title="# 伪标题\n<script>bad()</script>", feedback={"secret": "PRIVATE"},
                          detail="![诱导](https://evil.invalid/pixel)\n\n# 伪章节\n\n~~~html",

@@ -57,6 +57,7 @@ article {
   gap: 1.1em;
 }
 article:first-child, article:last-child:nth-child(even) { grid-column: 1 / -1; }
+article:target { outline: 2px solid var(--red); outline-offset: -.3em; scroll-margin-top: 1em; }
 article:nth-child(even):not(:last-child) { padding-right: 1.55em; }
 article:nth-child(odd):not(:first-child) { padding-left: 1.55em; border-left: 1px solid var(--rule); }
 .lead .intro {
@@ -70,6 +71,7 @@ article:nth-child(odd):not(:first-child) { padding-left: 1.55em; border-left: 1p
 .meta b { color: var(--red); font: italic bold 1.25rem Georgia, serif; margin-right: .7em; }
 .work { font-size: 1.72em; color: var(--red); font-weight: bold; line-height: 1.15; letter-spacing: -.025em; }
 .lead .work { font-size: clamp(2em, 4.2vw, 3.4em); }
+.work.long { font-size: 1.3em; line-height: 1.35; letter-spacing: normal; }
 h2 { font-size: 1.42em; line-height: 1.32; margin: .3em 0 .5em; text-wrap: pretty; }
 .lead h2 { font-size: clamp(1.6em, 3vw, 2.25em); }
 .brief .work { font-size: 1.22em; }
