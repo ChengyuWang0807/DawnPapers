@@ -142,6 +142,37 @@ Path('result.json').write_text('{"cards":[]}', encoding='utf-8')
                 ai_cli._usage((json.dumps({"type": "item.started", "item": {"type": kind}})
                                + '\n{"type":"turn.completed"}').encode())
 
+    def test_cli_failure_uses_only_explicit_error_fields(self):
+        # 即使有完整文件也拒收失败调用，不从 stderr 或模型正文推断原因。
+        for status, event, category in (
+            (1, {"type": "error", "message": "stream disconnected before completion"}, "network"),
+            (1, {"type": "turn.failed", "error": {"code": "insufficient_quota"}}, "limit"),
+            (0, {"type": "turn.failed", "error": {"message": "Please sign in again"}}, "login"),
+            (0, {"type": "turn.failed", "error": "unexpected status 503"}, "network"),
+            (1, {"type": "turn.failed", "error": {"detail": "Please log in"}}, "unknown"),
+            (1, {"type": "error", "message": "unexpected status 403"}, "unknown"),
+        ):
+            with self.subTest(status=status, category=category):
+                event["extra"] = "sensitive-marker"
+                program = ("import sys\nfrom pathlib import Path\n"
+                           "Path('result.json').write_text('{}')\n"
+                           "print('Please log in', file=sys.stderr)\n"
+                           'print(\'{"type":"item.completed","item":{"type":"agent_message",'
+                           '"text":"service unavailable"}}\')\n'
+                           f"print({json.dumps(event)!r})\nraise SystemExit({status})")
+                with self.assertRaises(ai_cli.InvocationFailed) as raised:
+                    self.invoke(program)
+                self.assertEqual(raised.exception.category, category)
+                self.assertFalse(raised.exception.args)
+                self.assertEqual(vars(raised.exception).keys() - {"category"}, set())
+
+    def test_failed_turn_uses_latest_explicit_cause_and_stops_at_turn_boundary(self):
+        stream = b'{"type":"error","message":"service unavailable"}\n'
+        failed = b'{"type":"turn.failed","error":{"message":"rate_limit_exceeded"}}'
+        self.assertEqual(ai_cli._invocation_failure(stream + failed).category, "limit")
+        for tail in (b'{"type":"turn.completed"}', b'{"type":"turn.started"}', b'not-json'):
+            self.assertEqual(ai_cli._invocation_failure(stream + tail).category, "unknown")
+
     def test_cli_reconnect_needs_a_complete_matching_final_answer(self):
         start = {"type": "turn.started"}
         reconnect = {"type": "error", "message": "Reconnecting... 1/5"}

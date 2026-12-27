@@ -186,7 +186,13 @@ def _failure(stage, error):
         reason = "失败，找不到 Codex CLI 程序"
     elif isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
         reason = "超时"
-    elif isinstance(error, (ai_cli.InvocationFailed, OSError, RuntimeError, subprocess.SubprocessError)):
+    elif isinstance(error, ai_cli.InvocationFailed):
+        reason = {
+            "network": "未成功，网络断开或服务暂不可用",
+            "limit": "未成功，触发限流或额度不足",
+            "login": "未成功，需要登录 Codex CLI",
+        }.get(error.category, "未成功，Codex CLI 未正常完成")
+    elif isinstance(error, (OSError, RuntimeError, subprocess.SubprocessError)):
         reason = "未成功，Codex CLI 未正常完成"
     else:
         reason = "输出不合格，未采用本次结果"
@@ -289,6 +295,7 @@ def write_cards(candidates, context, *, progress, cancelled, runner=None) -> dic
         except ai_cli.Cancelled:
             return dict(cards=[], warning=_CANCEL)
         except _FAILURES as exc:
+            result["outcome"] = "fallback"
             result["warning"] = _failure("写卡", exc)
     if cancelled():
         return dict(cards=[], warning=_CANCEL)
