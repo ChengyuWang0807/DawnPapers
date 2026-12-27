@@ -164,6 +164,30 @@ class PipelineTests(TempLibrary):
         self.assertEqual(updated["target"], 0)
         self.assertEqual(len(self.issue()["cards"]), 15)
 
+    def test_failed_write_does_not_mark_checked_items_as_rejected(self):
+        written_batches = []
+        def small(prompt, schema, **kw):
+            data = json.loads(prompt.splitlines()[-1])
+            if "target" not in data:
+                written_batches.append(len(data["candidates"]))
+                if len(written_batches) == 2:
+                    raise TimeoutError
+            return model(prompt, schema)
+        self.model.side_effect = small
+        result = self.generate(batch(13, material="paper"))
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["saved"], written_batches[0])
+        self.assertLessEqual(max(written_batches), 3)
+        self.assertEqual(len(written_batches), 2)
+        self.assertTrue(any("超时" in w for w in result["warnings"]))
+        self.assertFalse(any("未通过核验" in w for w in result["warnings"]))
+        earlier = self.issue()["cards"]
+        self.model.side_effect = model
+        saved = self.control(result["job_id"])
+        self.assertEqual((saved["saved"], saved["pdf_count"]), (10, 10))
+        self.assertEqual(len(self.issue()["cards"]), 10)
+        self.assertEqual(self.issue()["cards"][:len(earlier)], earlier)
+
     def test_no_model_no_empty_issue_no_fake_result(self):
         self.model.side_effect = FileNotFoundError
         result = self.generate(batch(22))

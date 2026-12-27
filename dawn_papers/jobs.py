@@ -141,6 +141,7 @@ class Jobs:
                 loc = svc._active_location(epoch)
                 directory = Path(loc["path"])
                 with store.open_library(directory, writable=writable) as (db, lib):
+                    svc._check_binding(loc, lib.file_id)
                     if loc["library_id"] != lib.library_id:
                         raise SetupError("unavailable")
                     yield db, directory, lib

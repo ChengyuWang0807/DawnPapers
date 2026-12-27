@@ -8,7 +8,7 @@ from . import ai, artifacts, collect, evidence, publication, reading
 from .jobs import Stopped
 from .service import SetupError
 
-BATCH_SIZE = 5
+BATCH_SIZE = 3
 
 
 def _record(task, result):
@@ -304,7 +304,9 @@ class Editor:
         while pending:
             batch = []
             need = task.remaining
-            while pending and len(batch) < BATCH_SIZE:
+            # 网络中断时已完成的批次可立即阅读，手动重试再缩小单次写作量。
+            size = 2 if task.job["attempt"] > 1 else BATCH_SIZE
+            while pending and len(batch) < size:
                 item = pending.pop(0)
                 if item["kind"] == "brief":
                     updating = self.previous.get(item["work_id"]) in self.brief_ids
@@ -330,13 +332,15 @@ class Editor:
                                      progress=task.progress, cancelled=task.cancelled)
             _record(task, results)
             cards = {c["event_ids"][0]: c for c in results["cards"] if c.get("event_ids")}
-            if len(cards) < len(checked):
+            interrupted = results.get("outcome") == "fallback"
+            if not interrupted:
                 self.failed_checks += len(checked) - len(cards)
-            if not cards and results.get("warning") and "模型调用" in results["warning"]:
+            if cards:
+                task.update(stage="保存卡片", message="")
+                self.publish([(i, cards[i["event_id"]]) for i in checked if i["event_id"] in cards])
+            if interrupted:
                 self.model_failed = True
                 break
-            task.update(stage="保存卡片", message="")
-            self.publish([(i, cards[i["event_id"]]) for i in checked if i["event_id"] in cards])
 
     def candidates(self):
         self.context["target"] = self.task.remaining
