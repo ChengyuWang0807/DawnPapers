@@ -125,6 +125,41 @@ class DueTests(TempLibrary):
         self.assertFalse(timing.get(self.manager, self.epoch)["official"])
         self.system.status.assert_not_called()
 
+    def test_return_to_library_skips_completed_stages_but_still_updates_in_morning(self):
+        self.clock = self.clock.replace(hour=22)
+        self.assertEqual(len(self.due()), 2)
+        self.create("库 B", "other")
+        self.assertEqual(len(self.due()), 2)
+        store.save_location(self.config, dict(self.location, library_epoch="back"), replace=True)
+        self.assertEqual(self.due(), [])
+        self.clock += timedelta(hours=10)
+        self.assertEqual(len(self.due()), 1)
+        self.assertEqual(self.calls[-1][:2], (self.manager.today(), False))
+        self.assertEqual(self.due(), [])
+        self.assertEqual(len(self.notices), 3)
+
+    def test_failed_stage_on_return_starts_fresh_without_retrying_old_job(self):
+        self.manager.worker = lambda task: ("failed", "断网")
+        failed = self.due()[0]
+        self.create("库 B", "other")
+        store.save_location(self.config, dict(self.location, library_epoch="back"), replace=True)
+        old = self.manager.status("back")["job"]
+        self.assertEqual(old["status"], "cancelled")
+        self.assertIs(old["retryable"], False)
+        self.manager.worker = self.issue
+        fresh = self.due()[0]
+        self.assertNotEqual(fresh["job_id"], failed["job_id"])
+        self.assertEqual(fresh["attempt"], 1)
+        self.assertEqual(self.due(), [])
+
+    def test_different_library_at_same_path_has_independent_stage_history(self):
+        self.assertEqual(len(self.due()), 1)
+        self.create("库 B", "other")
+        self.folder.rename(self.base / "旧库")
+        self.create("库 A", "new")
+        self.assertEqual(len(self.due()), 1)
+        self.assertEqual(self.due(), [])
+
     def test_advanced_settings_are_local_independent_and_validate(self):
         state = self.apply("save", advanced=CONFIG)
         self.assertEqual(state["advanced"], CONFIG)

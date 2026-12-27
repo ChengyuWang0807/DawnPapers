@@ -88,6 +88,7 @@ class JobTests(TempLibrary):
         first = self.manager.submit(self.request(), topic="", batch=5, wait=True)
         self.assertNotIn("泄漏", str(first))
         self.assertEqual(first["status"], "failed")
+        self.assertNotIn("retryable", first)
         self.manager.worker = self.work
         again = self.control(first["job_id"])
         self.assertEqual(again["job_id"], first["job_id"])
@@ -148,6 +149,20 @@ class JobTests(TempLibrary):
         store.save_location(self.config, dict(self.location, library_epoch="back"), replace=True)
         job = self.manager.status("back")["job"]
         self.assertEqual((job["status"], job["saved"]), ("cancelled", 0))
+        self.assertIs(job["retryable"], False)
+        self.assertEqual(job, self.manager.status("back", job["job_id"]))
+
+    def test_retry_disabled_for_superseded_or_switched_job_only(self):
+        self.manager.worker = lambda task: ("failed", "断网")
+        first = self.manager.submit(self.request(), wait=True)
+        last = self.manager.submit(self.request("new"), wait=True)
+        self.assertIs(self.manager.status(self.epoch, first["job_id"])["retryable"], False)
+        self.assertNotIn("retryable", self.manager.status(self.epoch)["job"])
+        self.create("库 B", "other")
+        store.save_location(self.config, dict(self.location, library_epoch="back"), replace=True)
+        job = self.manager.status("back")["job"]
+        self.assertEqual(job, dict(last, retryable=False))
+        self.assertFalse(jobs._PRIVATE.intersection(job))
 
     def test_disabled_directions_and_transient_topic(self):
         self.save(directions=[])

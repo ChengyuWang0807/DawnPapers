@@ -26,11 +26,6 @@ def _json(obj):
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
 
 
-def _public(job):
-    if job:
-        return {k: v for k, v in job.items() if k not in _PRIVATE}
-
-
 def _table(db, name):
     return db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (name,)).fetchone()
 
@@ -192,36 +187,43 @@ class Jobs:
         with self.library(epoch) as (db, directory, lib):
             job = _load(db, key)
             _recover(job, directory, epoch)
-            self._waiting(job, lib, epoch)
+            job = self._public(db, job, lib, epoch)
             if key is not None:
                 if job is None:
                     raise SetupError("not_found")
-                return _public(job)
+                return job
             issue = reading.read_issue(db, directory, today) if today in lib.issue_days else None
             from . import publication
             prepared = publication.draft_count(db, today)
             if job and job["day"] != today and job["status"] not in ("running", "retry_wait"):
                 job = _load(db, day=today)
                 _recover(job, directory, epoch)
-                self._waiting(job, lib, epoch)
+                job = self._public(db, job, lib, epoch)
             from . import timing
             schedule = timing.describe(self, lib.settings, timing.preferences(db))
-            result = dict(today=today, revision=issue["revision"] if issue else 0, job=_public(job),
+            result = dict(today=today, revision=issue["revision"] if issue else 0, job=job,
                           prepared=prepared, next_run=schedule["next_run"], schedule_status=schedule["status"])
             if note := self._draft_notice(db, today):
                 result["notice"] = note
         return result
 
-    def _waiting(self, job, lib, epoch):
-        """待重试仅是自动任务的显示状态。停用计划、换库或跨日后不锁住手动入口。"""
-        if job and job["status"] == "retry_wait":
+    def _public(self, db, job, lib, epoch):
+        """重试资格仅用于展示，不回写旧任务。实际重试仍在写锁内重新核对。"""
+        if not job:
+            return None
+        result = {k: v for k, v in job.items() if k not in _PRIVATE}
+        if job["status"] in ("retry_wait", "failed", "cancelled"):
+            latest = db.execute("SELECT id FROM jobs ORDER BY seq DESC LIMIT 1").fetchone()[0]
             try:
-                if job["epoch"] != epoch:
-                    raise SetupError("stale_library")
+                if job["epoch"] != epoch or job["job_id"] != latest:
+                    raise SetupError("operation_conflict")
                 self._eligible(job, lib)
             except SetupError:
-                job.update(status="cancelled", stage="等待已结束", reason="日期、设置或当前资料库已变化。")
-                job.pop("next_retry_at", None)
+                result["retryable"] = False
+                if job["status"] == "retry_wait":
+                    result.update(status="cancelled", stage="等待已结束", reason="任务、日期、设置或当前资料库已变化。")
+                    result.pop("next_retry_at", None)
+        return result
 
     def submit(self, body, *, wait=False, topic="", batch=None, automatic_key="", draft=False, attempt=1):
         _validate(body)
@@ -263,7 +265,7 @@ class Jobs:
                     job = _load(db, previous[1])
                     if _recover(job, directory, epoch):
                         _save(db, job, self.clock)
-                    return _public(job)
+                    return self._public(db, job, lib, epoch)
                 last = _load(db)
                 if _recover(last, directory, epoch):
                     _save(db, last, self.clock)
@@ -313,7 +315,7 @@ class Jobs:
                     _save(db, job, self.clock)
                 db.execute("INSERT INTO job_requests VALUES (?,?,?)",
                            (body["request_id"], fingerprint, job["job_id"]))
-                public = _public(job)
+                public = self._public(db, job, lib, epoch)
             if not start:
                 return public
             task = Task(self, job)
