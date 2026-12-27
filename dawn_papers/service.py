@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STORAGE_ERRORS = (OSError, ValueError, sqlite3.Error, RuntimeError)
 ERRORS = {
     "forbidden": (403, "请重新打开本机页面。"),
+    "not_found": (404, "未找到该期日报或附件。"),
     "pick_invalid": (409, "目录或选择已变化，请重新选择资料库。"),
     "field_conflict": (409, "设置已在另一页面修改，请重新核对。"),
     "operation_conflict": (409, "操作编号已用于其他请求。"),
@@ -50,6 +51,7 @@ def _ready(location, library):
         "state": "ready", "library_epoch": location["library_epoch"],
         "display_path": location["path"], "settings": library.settings,
         "field_revisions": library.field_revisions,
+        "issue_days": library.issue_days,
     }
 
 
@@ -116,6 +118,23 @@ class SetupService:
             except (SetupError, *STORAGE_ERRORS):
                 return {"state": "unavailable", "library_epoch": self.epoch,
                         "message": ERRORS["unavailable"][1]}
+
+    def read(self, lookup, key):
+        with self.lock:
+            try:
+                _, location = self._current()
+                if location is None:
+                    raise SetupError("unavailable")
+                directory = Path(location["path"])
+                with store.open_library(directory) as (db, library):
+                    if library.library_id != location["library_id"]:
+                        raise SetupError("unavailable")
+                    result = lookup(db, directory, key) if library.issue_days else None
+            except STORAGE_ERRORS as exc:
+                raise SetupError("unavailable") from exc
+        if result is None:
+            raise SetupError("not_found")
+        return result
 
     def _require(self, epoch, state):
         current, location = self._current()

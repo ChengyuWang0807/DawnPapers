@@ -45,6 +45,7 @@ class Library:
     library_id: str
     settings: dict
     field_revisions: dict
+    issue_days: list[str]
 
 
 def _check_file(path):
@@ -52,6 +53,7 @@ def _check_file(path):
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError("资料库文件不是独立的普通文件。")
+    return info
 
 
 def _read(db):
@@ -71,18 +73,30 @@ def _read(db):
             or revisions.keys() != settings.keys()
             or any(type(n) is not int or n < 1 for n in revisions.values())):
         raise ValueError("库设置无效。")
-    return Library(library_id, settings, revisions)
+    days = []
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='issues'").fetchone():
+        days = [row[0] for row in db.execute("SELECT day FROM issues ORDER BY day DESC")]
+    return Library(library_id, settings, revisions, days)
 
 
-def inspect_library(directory):
+@contextmanager
+def open_library(directory, *, writable=False):
     path = directory / DATABASE
     _check_file(path)
     # 预览不回放日志，也不生成辅助文件。带有未完成事务的库需先恢复。
     if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
         raise ValueError("资料库忙或需要恢复。")
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+    mode = "?mode=rw" if writable else "?mode=ro&immutable=1"
+    with closing(sqlite3.connect(path.as_uri() + mode, uri=True)) as db, db:
         db.execute("PRAGMA trusted_schema=OFF")
-        return _read(db)
+        if writable:
+            db.execute("BEGIN IMMEDIATE")
+        yield db, _read(db)
+
+
+def inspect_library(directory):
+    with open_library(directory) as (_, library):
+        return library
 
 
 def publish(temp, target):
