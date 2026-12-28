@@ -136,6 +136,20 @@ const noSave = () => $("save").disabled && !$("notice").innerText.includes("已�
 """
 
 
+UNREAD = """
+sample.ready.issue_days = [sample.issue.day];
+for (const card of sample.issue.cards) card.unread = true;
+pdfFiles.add("/assets/pdf-espa?epoch=e1");
+responses.splice(0, 1, sample.ready, sample.issue);
+const waitRead = () => new Promise(resolve => setTimeout(resolve, 10));
+const reads = () => calls.filter(call => call.path.startsWith("/read/"));
+const seen = card_id => ({card_id, unread:false});
+const dots = id => $(id).querySelectorAll(".unread-dot").length;
+const first = selector => document.querySelector(selector);
+document.addEventListener("click", event => { if (event.target.closest("a")) event.preventDefault(); });
+"""
+
+
 @unittest.skipUnless(BROWSER, "本机未安装 Chromium、Chrome 或 Edge")
 class FrontendTests(unittest.TestCase):
     def exercise(self, scenario, width=1280, **options):
@@ -454,11 +468,87 @@ class FrontendTests(unittest.TestCase):
           responses.splice(0, 1, sample.ready, sample.issue);
         """)
 
+    def test_unread_only_on_reading(self):
+        self.exercise("""
+          const dot = first(".unread-dot");
+          assert(dots("stories")===3 && dot.getAttribute("aria-label")==="未读" && !dot.textContent, "只显示未读点");
+          const color = getComputedStyle(dot).backgroundColor;
+          $("theme").click();
+          assert(getComputedStyle(dot).backgroundColor!==color && dot.offsetWidth>0, "夜间可见");
+          const row = first("#stories article");
+          row.tabIndex=-1; row.focus(); row.scrollIntoView();
+          responses.push({card_id:"k-p",favorite:true,interest:null,field_revisions:{favorite:1,interest:0}});
+          row.querySelector("[value=favorite]").click(); await waitRead();
+          $("paper-topics").firstChild.click();
+          assert(!reads().length && dots("stories")===3, "定位、滚动、收藏和筛选不标已读");
+          const title = first("#stories .title"), height = $("stories").offsetHeight;
+          assert(!title.querySelector("button button"),"标题与证据入口独立");
+          responses.push(seen("k-p"));
+          title.querySelector(".claim").click(); await waitRead();
+          assert($("proof").open && !$("detail").open && dots("stories")===2, "证据只消对应点");
+          $("proof").close();
+          assert(height===$("stories").offsetHeight && !first("#stories .lead .unread-dot"), "消点不改布局");
+          title.click(); await waitRead();
+          assert($("detail").open && reads().length===1, "点击标题可读，已读不重复写");
+          $("detail").close();
+          responses.push(seen("k-r"),seen("k-x"));
+          first(".regular .title").click(); $("detail").close();
+          first(".brief .expand").click(); await waitRead();
+          assert(!dots("stories") && reads().map(c=>c.path).join()==="/read/k-p,/read/k-r,/read/k-x" &&
+                 reads().every(c=>c.method==="POST" && c.token===sessionToken &&
+                   JSON.stringify(c.data)===JSON.stringify({library_epoch:"e1"})), "每张一次，仅传库代号");
+        """, width=360, query="", startup=UNREAD + """
+          sample.issue.cards[0].title = "24 GB 显存够吗";
+          sample.issue.cards[0].claims[0].field = "title";
+        """)
+
+    def test_unread_library_and_stale_data(self):
+        self.exercise("""
+          const list = {items:sample.issue.cards.map(card => ({card,day:sample.issue.day,asset_id:"pdf-espa"})),
+                        total:3, page:1, page_size:10, sources:[], pdf_count:1, attachment_bytes:100};
+          responses.push(seen("k-x"));
+          first(".brief .meta a").click(); await waitRead();
+          await click("open-library", list); await waitRead();
+          assert(dots("library")===2 && reads().length===1, "日报打开原文后，资料库旧响应不复活未读点");
+          responses.push(seen("k-p"));
+          first(".lib-doc").click(); await waitRead();
+          assert(dots("library")===1 && dots("stories")===1, "资料库 PDF 同步日报");
+          const title = first(".lib-row[data-card-id=k-r] .lib-title");
+          responses.push(sample.errors.unavailable);
+          title.click(); await waitRead();
+          assert(!$("detail").open && dots("library")===1 && reads().length===2, "加载详情失败不标已读");
+          responses.push(sample.issue,seen("k-r"));
+          title.click(); await waitRead();
+          assert($("detail").open && !dots("library") && !dots("stories"), "资料库打开详情同步日报");
+          $("detail").close();
+          await click("back-issue", sample.issue);
+          assert(!dots("stories") && reads().length===3, "旧日报回读不复活");
+        """, query="", startup=UNREAD)
+
+    def test_unread_failure_and_retry(self):
+        self.exercise("""
+          responses.push("timeout");
+          first("#stories .pdf").click(); await waitRead();
+          const retry = first("#reader-notice .retry-read");
+          assert(retry && !$("reader-notice").hidden && dots("stories")===3, "保存失败保留红点可重试");
+          responses.push(seen("k-p"));
+          retry.click(); retry.click();
+          $("paper-topics").firstChild.click();
+          assert(dots("stories")===3, "落盘前重绘不提前消点");
+          await waitRead();
+          assert(reads().length===2 && dots("stories")===2 && $("reader-notice").hidden, "重试防双击并同步重绘后的卡");
+          responses.push(sample.errors.stale_library);
+          first(".brief .open-story").click(); await waitRead();
+          assert($("daily-view").hidden && !$("detail").open && $("reader-notice").innerText.includes("打开当前库"),
+                 "旧库不能重试");
+        """, query="", startup=UNREAD)
+
     def test_reader_evidence_and_return(self):
         self.exercise("""
           const story = document.querySelector("article");
           const jump = () => document.querySelector("#proof .primary").getAttribute("href");
           const marks = story.querySelectorAll(".claim");
+          assert(!$("stories").querySelector(".unread-dot"), "旧刊没有未读标记");
           assert(marks.length === 2 && story.querySelector(".pdf"), "两处数字与本地 PDF");
           marks[0].click();
           assert(jump() === "/assets/pdf-espa?epoch=e1#page=1" && $("proof").innerText.includes("24 GB 显存"), "原数字和第 1 页");

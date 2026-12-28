@@ -256,19 +256,26 @@ function cardInfo(card, day, evidence, previous) {
   return { name, meta, references, expand };
 }
 
-function story(card, day, evidence, lead, feedback, change, previous) {
+function story(card, day, evidence, lead, feedback, change, previous, bindRead) {
   const brief = card.kind === "brief";
   const article = node("article", brief ? "brief" : lead ? "lead" : "regular");
   article.dataset.cardId = card.card_id;
   const text = node("div", "copy");
   const { name, meta, references, expand } = cardInfo(card, day, evidence, previous);
-  text.append(meta, node("div", name.length > 26 ? "work long" : "work", name),
-    annotated("h2", card, "title", evidence), annotated("p", card, "summary", evidence));
+  const work = node("div", name.length > 26 ? "work long" : "work");
+  const open = button(name, "open-story", expand);
+  open.setAttribute("aria-label", "查看深入总结 · " + name + " · " + card.title);
+  work.append(open);
+  const title = annotated("h2", card, "title", evidence);
+  // 中文标题与作品名共用一个键盘入口，数字证据仍单独打开原页。
+  title.onclick = event => { if (event.target === title) open.click(); };
+  text.append(meta, work, title, annotated("p", card, "summary", evidence));
   const actions = node("div", "actions");
   actions.append(button("深入总结 →", "expand", expand), references(),
     feedbackControls(card.card_id, feedback, change));
   text.append(actions);
   article.append(text);
+  bindRead(card, article);
   const src = artwork(card) || (lead && !brief && "/static/sunrise.png");
   if (src) {
     const art = node("img", "art");
@@ -303,6 +310,46 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   const notice = get("reader-notice");
   let library, origin, tasks, generation = 0, expired = false;
   let issue, evidence, direction = "";
+
+  // 两个视图可能收到早于写入的响应。只记本页确认过的已读，不改动刊序或反馈。
+  const read = new Set(), reading = new Set();
+  async function markRead(card) {
+    const id = card.card_id;
+    if (expired || card.unread !== true || read.has(id) || reading.has(id)) return;
+    reading.add(id);
+    try {
+      const result = await request("/read/" + encodeURIComponent(id), "POST", {library_epoch:epoch});
+      if (result?.card_id !== id || result.unread !== false) throw Error();
+      read.add(id);
+      const visible = issue?.cards.find(item => item.card_id === id);
+      if (visible) delete visible.unread;
+      for (const dot of paper.querySelectorAll(".unread-dot")) {
+        if (dot.closest("article").dataset.cardId === id) dot.remove();
+      }
+      if (notice.querySelector(".retry-read")?.dataset.cardId === id) notice.hidden = true;
+    } catch (error) {
+      if (expired) return;
+      if (error.code === "stale_library") return report(error);
+      const retry = button("重试", "retry-read", () => markRead(card));
+      retry.dataset.cardId = id;
+      notice.replaceChildren("已读状态未能保存。", retry, button("关闭", "", () => { notice.hidden = true; }));
+      notice.hidden = false;
+    } finally { reading.delete(id); }
+  }
+
+  function bindRead(card, article) {
+    if (card.unread !== true || read.has(card.card_id)) return;
+    const dot = node("span", "unread-dot");
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", "未读");
+    article.querySelector(".copy, .lib-copy").prepend(dot);
+    article.onclick = event => {
+      if (event.target.closest("a, .claim, .expand, .open-story")) markRead(card);
+    };
+    article.onauxclick = event => {
+      if (event.button === 1 && event.target.closest("a")) markRead(card);
+    };
+  }
 
   function feedbackFor(id) {
     return Object.hasOwn(issue.feedback ?? {}, id) ? issue.feedback[id] : undefined;
@@ -459,6 +506,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
         link.disabled = false;
         link.focus({preventScroll:true});
         cardInfo(old, date, refs).expand(null, true);
+        markRead(old);
       } catch (error) {
         if (error.code === "stale_library") report(error);
         else link.textContent = "重试读取原卡";
@@ -474,6 +522,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       const card = data.cards.find(c => c.card_id === item.card.card_id);
       if (!card) throw Error();
       cardInfo(card, data.day, refs, originalCard(card, data.day)).expand();
+      markRead(item.card);
     } catch (error) {
       if (generation === key) report(error);
     }
@@ -494,7 +543,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     if (!root.hidden) return;
     origin ??= position();
     switchView(true);
-    library ??= openLibrary({ root, request, epoch, topics, days, displayPath,
+    library ??= openLibrary({ root, request, epoch, topics, days, displayPath, bindRead,
       onDetail: openDetail, onLocate: locate, onChange: saveFeedback, onError: report, onStorage: showStorage });
     library.show(sourceId);
   }
@@ -563,18 +612,19 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       for (const row of stories.children) {
         const id = row.dataset.cardId;
         if (JSON.stringify(previous.feedback?.[id]) === JSON.stringify(feedbackFor(id))) {
-          existing.set(id, {row, unread:old.get(id)?.unread});
+          existing.set(id, {row, card:old.get(id)});
         }
       }
     }
     const rows = cards.map(card => {
       const prior = existing.get(card.card_id);
-      if (prior && prior.unread === card.unread && prior.row.classList.contains("lead") === (card === lead)) {
+      if (prior && JSON.stringify(prior.card) === JSON.stringify(card) &&
+          prior.row.classList.contains("lead") === (card === lead)) {
         prior.row.classList.remove("left", "right", "single");
         return prior.row;
       }
       return story(card, issue.day, evidence, card === lead,
-        feedbackFor(card.card_id), updateDaily, originalCard(card, issue.day));
+        feedbackFor(card.card_id), updateDaily, originalCard(card, issue.day), bindRead);
     });
     // 短讯独占一行，前后的普通卡各自配对。
     for (let i = 0; i < rows.length; i++) {
@@ -621,6 +671,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       if (background) restore = position();
       const previous = issue?.day === day ? issue : null;
       [issue, evidence] = loaded;
+      for (const card of issue.cards) if (read.has(card.card_id)) delete card.unread;
       for (const [id, saved] of Object.entries(previous?.feedback ?? {})) mergeFeedback(id, saved);
       warn(issue.notice);
       if (day === preparedDay) preparedDay = null;

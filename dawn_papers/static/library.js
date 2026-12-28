@@ -80,7 +80,7 @@ export function artwork(card) {
   if (card.kind !== "brief" && illustrations.has(card.card_id)) return "/static/art/" + card.card_id + ".png";
 }
 
-export function openLibrary({root, request, epoch, topics, days, displayPath, onDetail, onLocate, onChange, onError, onStorage}) {
+export function openLibrary({root, request, epoch, topics, days, displayPath, bindRead, onDetail, onLocate, onChange, onError, onStorage}) {
   let view = "all", direction = "", page = 1, position = 0;
   let active = false, sequence = 0, timer;
   const sidebar = libNode("aside", "lib-side");
@@ -255,6 +255,7 @@ export function openLibrary({root, request, epoch, topics, days, displayPath, on
     }
     actions.append(feedbackControls(card.card_id, item.feedback, saveFeedback));
     entry.append(actions);
+    bindRead?.(card, entry);
     return entry;
   }
 

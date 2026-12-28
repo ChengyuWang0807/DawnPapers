@@ -77,7 +77,8 @@
 #paper .lib-row + .lib-row { border-top: 1px solid var(--line); }
 #paper .lib-art { width: 19%; aspect-ratio: 1.65; object-fit: contain; mix-blend-mode: multiply; }
 .night #paper .lib-art { filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; }
-#paper .lib-copy { flex: 1; }
+#paper .lib-copy { flex: 1; position: relative; }
+#paper .lib-copy .unread-dot { top: .65em; }
 #paper .lib-title {
   display: block;
   text-align: left;
