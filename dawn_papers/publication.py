@@ -247,7 +247,7 @@ def _validate(entry, day):
             or card["kind"] not in ("regular", "brief")
             or card["direction"] not in store.DEFAULTS["directions"]
             or any(not card[field].strip() for field in ("title", "summary", "detail", "source_id"))
-            or card.keys() & {"feedback", "assets", "written", "path"}
+            or card.keys() & {"feedback", "unread", "assets", "written", "path"}
             or any(not isinstance(card[name], list) or not all(isinstance(v, str) for v in card[name])
                    for name in ("authors", "institutions", "tags") if name in card)):
         raise ValueError("卡片或作品字段无效。")
@@ -344,6 +344,11 @@ def _save(db, issue, assets, log, backfill=()):
     db.executemany("INSERT INTO assets VALUES (?, ?) ON CONFLICT(asset_id) DO NOTHING",
                    assets.items())
     db.executemany("INSERT INTO publication_log VALUES (?, ?, ?, ?, ?, ?)", log)
+    # 同卡短讯更新沿用原来的阅读状态。补建旧期索引也不补标。
+    new_cards = [(key,) for _, key, _, _, _, replaced in log if replaced is None]
+    if new_cards:
+        db.execute("CREATE TABLE IF NOT EXISTS unread_cards(card_id TEXT PRIMARY KEY) WITHOUT ROWID")
+        db.executemany("INSERT INTO unread_cards(card_id) VALUES (?)", new_cards)
     db.execute("""INSERT INTO publication_index VALUES (?, ?)
                   ON CONFLICT(day) DO UPDATE SET body=excluded.body""",
                (issue["day"], dumps(_summary(issue, _metadata(db, issue["day"])))))

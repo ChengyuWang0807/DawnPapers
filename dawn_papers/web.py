@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import catalog, jobs, reading, store, timing
+from . import catalog, feedback, jobs, reading, store, timing
 from .service import SetupError, SetupService, STORAGE_ERRORS
 
 
@@ -263,6 +263,23 @@ def create_app(config_dir=None, picker=None, opener=None):
     @app.patch("/settings")
     async def settings(request: Request):
         return await execute("settings", request)
+
+    def mark_read(card_id, body):
+        epoch = body.get("library_epoch")
+        if (set(body) != {"library_epoch"} or not isinstance(epoch, str) or not epoch.strip()
+                or not reading._valid_id(card_id)):
+            raise SetupError("invalid_input")
+        with tasks.library(epoch, writable=True) as (db, _, _):
+            try:
+                return feedback.mark_read(db, card_id)
+            except KeyError as exc:
+                raise SetupError("not_found") from exc
+
+    @app.post("/read/{card_id:path}")
+    async def read_card(card_id: str, request: Request):
+        if request.query_params:
+            raise SetupError("invalid_input")
+        return await run_in_threadpool(mark_read, card_id, await _body(request))
 
     @app.patch("/feedback/{card_id:path}")
     async def update_feedback(card_id: str, request: Request):

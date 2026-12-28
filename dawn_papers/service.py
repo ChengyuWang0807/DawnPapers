@@ -88,6 +88,7 @@ def _issue_with_feedback(db, directory, day):
 
     issue = reading.read_issue(db, directory, day)
     if issue is not None:
+        feedback.attach_unread(db, issue["cards"])
         values = feedback.read_feedback(db, [card["card_id"] for card in issue["cards"]])
         if values:
             issue["feedback"] = values

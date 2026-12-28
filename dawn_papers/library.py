@@ -172,6 +172,7 @@ def _page(db, params, assets):
                 items.append({"day": day, "card": card, "feedback": state,
                               "asset_id": pdf, "url": refs[0]["url"]})
 
+    feedback.attach_unread(db, [item["card"] for item in items])
     if view == "all":
         states = feedback.read_feedback(db, [item["card"]["card_id"] for item in items])
         for item in items:

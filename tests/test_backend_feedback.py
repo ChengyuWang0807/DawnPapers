@@ -7,12 +7,14 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from dawn_papers import reading, store
+from dawn_papers import publication, reading, store
 
 if __package__:
     from . import test_backend
+    from .test_publication import DAY, entry
 else:
     import test_backend
+    from test_publication import DAY, entry
 
 
 class FeedbackHTTPTests(unittest.TestCase):
@@ -60,6 +62,66 @@ class FeedbackHTTPTests(unittest.TestCase):
         self.get(status=503)
         self.submit(self.change("offline", favorite=True), 503)
         self.assertFalse(self.client.folder.exists())
+
+    def publish(self, folder):
+        with store.open_library(folder, writable=True) as (db, _):
+            publication.publish(db, folder, DAY, [entry("one"), entry("news", phase="预告")], [])
+
+    def test_unread_is_per_card_independent_of_queries_feedback_and_restart(self):
+        self.install()
+        self.publish(self.client.folder)
+        issue = "/issues/" + DAY
+        body = {"library_epoch": self.client.epoch}
+        for card in self.get(issue)["cards"]:
+            self.assertIs(card["unread"], True)
+        self.get("/issues/2026-12-19")
+        flags = {row["card"]["card_id"]: row["card"].get("unread") for row in self.get()["items"]}
+        self.assertEqual(flags, {"c-one": True, "c-news": True, "k-p": None, "k-r": None, "k-x": None})
+        self.submit(self.change("fav", favorite=True), card="c-one")
+        self.assertIs(self.get(view="favorite")["items"][0]["card"]["unread"], True)
+        with store.open_library(self.client.folder) as (db, _):
+            before = publication.snapshot(db, DAY)
+        for _ in range(2):
+            self.assertEqual(self.client.send("/read/c-one", body), {"card_id": "c-one", "unread": False})
+        with store.open_library(self.client.folder) as (db, _):
+            self.assertEqual(publication.snapshot(db, DAY), before)
+        self.assertNotIn("unread", self.get(view="favorite")["items"][0]["card"])
+        undo = self.change("undo", favorite=False)
+        undo["field_revisions"]["favorite"] = 1
+        self.submit(undo, card="c-one")
+        self.client.start()
+        first, second = self.get(issue)["cards"]
+        self.assertNotIn("unread", first)
+        self.assertIs(second["unread"], True)
+        self.client.send("/read/c-news", body)
+        self.assertNotIn("unread", self.get(issue)["cards"][1])
+
+    def test_mark_read_validates_origin_card_and_library(self):
+        self.install()
+        body = {"library_epoch": self.client.epoch}
+        send = self.client.send
+        self.assertEqual(send("/read/k-p", body), {"card_id": "k-p", "unread": False})
+        self.publish(self.client.folder)
+        for bad in ({}, body | {"unread": False}, {"library_epoch": " "}, {"library_epoch": 1}):
+            send("/read/c-one", bad, 422, "invalid_input")
+        for path in ("/read/c-one?x=1", "/read/c-one/extra", "/read/"):
+            send(path, body, 422, "invalid_input")
+        send("/read/c-one", body, 403, "forbidden", Origin="https://example.org")
+        send("/read/c-one", body, 403, "forbidden", **{"X-Session-Token": "other"})
+        send("/read/missing", body, 404, "not_found")
+        self.assertIs(self.get("/issues/" + DAY)["cards"][0]["unread"], True)
+        other = self.client.base / "B"
+        other.mkdir()
+        store.create_library(other, store.DEFAULTS)
+        self.publish(other)
+        _, confirm = self.client.select_target(other)
+        fresh = send("/setup/confirm", confirm)["library_epoch"]
+        send("/read/c-one", body, 409, "stale_library")
+        self.assertIs(self.get("/issues/" + DAY, epoch=fresh)["cards"][0]["unread"], True)
+        send("/read/c-one", {"library_epoch": fresh})
+        self.assertNotIn("unread", self.get("/issues/" + DAY, epoch=fresh)["cards"][0])
+        with store.open_library(self.client.folder) as (db, _):
+            self.assertTrue(db.execute("SELECT 1 FROM unread_cards WHERE card_id='c-one'").fetchone())
 
     def test_search_parameters(self):
         self.install()

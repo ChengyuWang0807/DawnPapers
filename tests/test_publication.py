@@ -118,6 +118,26 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual([row["title"] for row in self.read()["feedback"]],
                          [f"标题 {i}" for i in range(13, 1, -1)])
 
+    def test_unread_rolls_back_with_append_and_never_changes_exports(self):
+        self.write([entry("a")])
+        with self.assertRaises(RuntimeError), store.open_library(self.root, writable=True) as (db, _):
+            pub.publish(db, self.root, DAY, [entry("b")], [], append=True)
+            self.assertEqual(db.execute("SELECT count(*) FROM unread_cards").fetchone()[0], 2)
+            raise RuntimeError("模拟提交前中断")
+        with store.open_library(self.root, writable=True) as (db, lib):
+            self.assertEqual(db.execute("SELECT card_id FROM unread_cards").fetchall(), [("c-a",)])
+            self.assertNotIn("unread", reading.read_issue(db, self.root, DAY)["cards"][0])
+            result = offline.export_issues(db, self.root, lib.issue_days)
+            self.assertEqual((result["issues"], result["notes"], result["updated"]), (1, 1, 2))
+            feedback.mark_read(db, "c-a")
+            self.assertFalse(feedback._has_table(db, "feedback_changes"))
+            self.assertEqual(offline.export_issues(db, self.root, lib.issue_days)["updated"], 0)
+        for file in (self.root / "reports" / (DAY + ".html"), self.root / offline._note_path("c-a")):
+            self.assertNotIn("unread", file.read_text(encoding="utf-8"))
+        self.write([entry("a"), entry("b")], append=True)
+        with store.open_library(self.root) as (db, _):
+            self.assertEqual(db.execute("SELECT card_id FROM unread_cards").fetchall(), [("c-b",)])
+
     def test_retry_fills_only_remaining_ordinary_slots(self):
         cards = [entry(str(i)) for i in range(20)]
         self.write(cards[:10] + [entry("x", phase="预告"), entry("y", phase="预告")])
@@ -155,9 +175,11 @@ class PublicationTests(unittest.TestCase):
         (self.root / "b.png").unlink()
         with store.open_library(self.root, writable=True) as (db, _):
             self.assertFalse(feedback._has_table(db, "assets"))
+            self.assertFalse(feedback._has_table(db, "unread_cards"))
             self.assertEqual(pub.promote(db, self.root, DAY, limit=1),
                              dict(saved=1, briefs=1, first_new_card_id="c-good", revision=1,
                                   changed=True, skipped=2))
+            self.assertEqual(set(db.execute("SELECT card_id FROM unread_cards")), {("c-good",), ("c-news",)})
             self.assertFalse(pub.has_draft(db, DAY))
             self.assertNotIn("skipped", pub.promote(db, self.root, DAY))
         self.assertEqual((self.root / "a.pdf").read_bytes(), b"damaged")
@@ -264,6 +286,7 @@ class PublicationTests(unittest.TestCase):
         entries = [entry(key, phase="预告") for key in "abcd"]
         self.assertEqual(self.write(entries, limit=0)["briefs"], 3)
         with store.open_library(self.root, writable=True) as (db, _):
+            feedback.mark_read(db, "c-a")
             feedback.update_feedback(db, "c-a", {"interest": "interested"}, {"interest": 0}, "i")
         done = entry("a", phase="兑现")
         done["card"].update(card_id="different", title="新进展", claims=[
@@ -275,6 +298,8 @@ class PublicationTests(unittest.TestCase):
                                       first_new_card_id=None))
         self.assertEqual(before, done)
         self.assertFalse(self.write([done])["changed"])
+        with store.open_library(self.root) as (db, _):
+            self.assertEqual(set(db.execute("SELECT card_id FROM unread_cards")), {("c-b",), ("c-c",)})
         state = self.read()
         card = state["issue"]["cards"][0]
         self.assertEqual((card["card_id"], card["phase"]), ("c-a", "兑现"))

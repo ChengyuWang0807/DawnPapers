@@ -1,4 +1,4 @@
-"""当前库的逐字段反馈历史。事务、库身份和操作重放由调用方管理。"""
+"""当前库的逐字段反馈历史和独立的未读标记。事务、库身份和操作重放由调用方管理。"""
 
 from datetime import datetime, timezone
 import json
@@ -15,6 +15,24 @@ def _has_table(db, name):
     return db.execute(
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (name,)
     ).fetchone() is not None
+
+
+def attach_unread(db, cards):
+    """只装饰本次返回的卡片，不修改期次正文或推荐反馈。"""
+    if not cards or not _has_table(db, "unread_cards"):
+        return
+    keys = {card["card_id"]: card for card in cards}
+    for (key,) in db.execute("SELECT card_id FROM unread_cards WHERE card_id IN "
+                             "(SELECT value FROM json_each(?))", (json.dumps(list(keys)),)):
+        keys[key]["unread"] = True
+
+
+def mark_read(db, card_id):
+    if not _has_card(db, card_id):
+        raise KeyError(card_id)
+    if _has_table(db, "unread_cards"):
+        db.execute("DELETE FROM unread_cards WHERE card_id=?", (card_id,))
+    return {"card_id": card_id, "unread": False}
 
 
 def read_feedback(db, card_ids):
