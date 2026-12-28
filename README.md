@@ -4,10 +4,10 @@
 
 <p align="center">
   <a href="https://chengyuwang0807.github.io/DawnPapers/#promo"><img width="48%" src="docs/video/promo-preview.jpg" alt="播放 36 秒横屏宣传片，看看朝闻道如何筛选消息"></a>
-  <a href="https://chengyuwang0807.github.io/DawnPapers/#guide"><img width="48%" src="docs/video/guide-preview.jpg" alt="播放 3 分 04 秒使用教程，从首次设置到核对论文原文"></a>
+  <a href="https://chengyuwang0807.github.io/DawnPapers/#guide"><img width="48%" src="docs/video/guide-preview.jpg" alt="播放 3 分 04 秒云健配音教程，从首次设置到核对论文原文"></a>
 </p>
 
-[横屏宣传片](https://chengyuwang0807.github.io/DawnPapers/#promo) · [竖屏宣传片](https://chengyuwang0807.github.io/DawnPapers/#vertical) · [分章节教程](https://chengyuwang0807.github.io/DawnPapers/#guide) · [下载 1080p 视频合集（含片尾二维码、中文字幕和离线播放页）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.3/DawnPapers-Videos-1.0.3-QR.zip)
+[宣传片 · 36 秒](https://chengyuwang0807.github.io/DawnPapers/#promo) · [使用教程 · 3 分 04 秒](https://chengyuwang0807.github.io/DawnPapers/#guide) · [下载两部横屏视频（1080p，含片尾二维码、中文字幕和离线播放页）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.3/DawnPapers-Videos-1.0.3-QR.zip)
 
 **[下载 Windows 1.0.3](https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.3)**　解压 Windows x64 程序包，双击「朝闻道.exe」。首次选择一个空文件夹或已有朝闻道资料库，保存后进入日报。首次采集由「生成今日日报」开始。详见[使用说明](docs/使用说明.md)和[系统验收](docs/系统验收.md)。
 
