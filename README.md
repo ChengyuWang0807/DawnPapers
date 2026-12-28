@@ -2,7 +2,14 @@
 
 个人 AI 技术前沿日报和本地资料库。用 3～5 分钟浏览研究、开源项目、模型发布和 AI 产品动态，按需回到原文核对。
 
-**Windows 1.0.3**　解压本机包，双击「朝闻道.exe」。首次选择一个空文件夹或已有朝闻道资料库，保存后进入日报。首次采集由「生成今日日报」开始。详见[使用说明](docs/使用说明.md)和[系统验收](docs/系统验收.md)。
+<p align="center">
+  <a href="https://chengyuwang0807.github.io/DawnPapers/#promo"><img width="48%" src="docs/video/promo-preview.jpg" alt="播放 36 秒横屏宣传片，看看朝闻道如何筛选消息"></a>
+  <a href="https://chengyuwang0807.github.io/DawnPapers/#guide"><img width="48%" src="docs/video/guide-preview.jpg" alt="播放 3 分 04 秒使用教程，从首次设置到核对论文原文"></a>
+</p>
+
+[横屏宣传片](https://chengyuwang0807.github.io/DawnPapers/#promo) · [竖屏宣传片](https://chengyuwang0807.github.io/DawnPapers/#vertical) · [分章节教程](https://chengyuwang0807.github.io/DawnPapers/#guide) · [下载 1080p 视频合集（含片尾二维码、中文字幕和离线播放页）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.3/DawnPapers-Videos-1.0.3-QR.zip)
+
+**[下载 Windows 1.0.3](https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.3)**　解压 Windows x64 程序包，双击「朝闻道.exe」。首次选择一个空文件夹或已有朝闻道资料库，保存后进入日报。首次采集由「生成今日日报」开始。详见[使用说明](docs/使用说明.md)和[系统验收](docs/系统验收.md)。
 
 - 阅读、收藏、检索和导出均在本地完成。出刊和追加需要联网并使用已登录、有可用额度的 Codex CLI。
 - 默认首批 10 条，按一次「再加」补充 5 条。两项各可设置 1～50 条，普通卡片没有每期总上限。核验合格的 AI 产品短讯另计，最多 3 条。没有合格原文时宁可少发。
