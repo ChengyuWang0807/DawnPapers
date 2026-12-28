@@ -105,7 +105,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (Number.isInteger(job?.found)) counts.push("线索 " + job.found + " 条");
     const measured = job?.total > 0 && Number.isInteger(job.checked) && job.checked >= 0 && job.checked <= job.total;
     if (measured) counts.push("已检查 " + job.checked + " 条原文");
-    // 核验会分批追加，进度只表示本次已经保存的普通卡。短讯不计入首批目标。
+    // 进度只表示本次已经保存的普通卡。短讯不计入首批目标。
     const tracked = !job?.brief_target && job?.target > 0 && Number.isInteger(job.saved);
     meter.hidden = !running() || !tracked;
     if (tracked) {
@@ -166,7 +166,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     $("task-retry").hidden = !retry;
     $("task-retry").textContent = waiting() ? "立即重试" : "手动重试";
     $("task-read").hidden = !blocked;
-    $("task-view").hidden = active() || job?.draft || !job?.first_new_card_id;
+    $("task-view").hidden = job?.draft || !job?.first_new_card_id;
     $("task-view").textContent = needsClear ? "清除筛选并查看" : "查看新增内容 →";
     $("task-close").hidden = active() || busy;
     for (const el of panel.querySelectorAll(".task-actions button")) {
@@ -194,7 +194,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     const now = Date.now();
     const until = Date.parse(retryTime()) - now;
     const check = until > 0 ? Math.min(60000, until + 1000) : 60000;
-    const delay = running() ? 2000 : waiting() ? check : 300000;
+    const delay = running() ? 2000 : waiting() ? check : document.hidden ? 300000 : 10000;
     // 零点提前回读，日期仍以服务端为准。时钟偏差时沿用常规轮询，避免重复请求。
     const midnight = Date.parse(state.today + "T00:00:00+08:00") + 86400000 - now;
     timer = setTimeout(() => read(running()), midnight > 0 ? Math.min(delay, midnight + 100) : delay);
@@ -232,12 +232,22 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     const key = sequence;
     if (result.status === "retry_wait") return refresh(key);
     accept(result);
-    if (running()) return;
+    if (running()) {
+      // 任务进度和入刊是两回事。只在新修订落库后取正文，前夜准备不触发阅读。
+      const revision = result.published_revision;
+      const daily = displayed();
+      const seen = daily?.day === result.day ? daily.revision : state.revision;
+      if (!result.draft && result.day === state.today && Number.isInteger(revision) && revision > seen) {
+        await sync(result.day, {passive:true, live:true});
+        if (!expired && key === sequence) state.revision = revision;
+      }
+      return;
+    }
     const latest = await request("/tasks" + scope);
     if (expired || key !== sequence) return;
     setState(latest);
     if (latest.job) accept(latest.job);
-    await sync(result.day);
+    await sync(result.day, {live:!!result.published_revision});
   }
 
   async function refresh(key, conflict = false) {
@@ -249,9 +259,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     accept(result.job);
     if (state.notice) warn?.(state.notice);
     if (!previous && job?.status === "done") dismissed = true;
-    if (conflict || (previous && (previous.today !== state.today || previous.revision !== state.revision ||
+    if (conflict || (!previous && state.revision > 0 && displayed() === null) ||
+        (previous && (previous.today !== state.today || previous.revision !== state.revision ||
         previous.prepared !== state.prepared))) {
-      await sync(state.today, !conflict);
+      await sync(state.today, {passive:!conflict});
     }
   }
 
@@ -353,11 +364,11 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     redraw();
     try {
       const visible = await view(selected, needsClear);
-      if (selected !== job || expired) return;
+      if (selected.job_id !== job?.job_id || expired) return;
       needsClear = !visible;
       compact = visible;
     } catch (error) {
-      if (selected === job && !expired) fail(error);
+      if (selected.job_id === job?.job_id && !expired) fail(error);
     } finally {
       locating = false;
       redraw();

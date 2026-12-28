@@ -420,11 +420,15 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     }
   }
 
-  async function loadIssue(day) {
+  async function loadIssue(day, checked) {
     const data = await request("/issues/" + day + scope);
     if (data.day !== day || !Array.isArray(data.cards)) throw Error();
     const refs = new Map(data.evidence.map(item => [item.evidence_id, item]));
     const pdfs = new Map();
+    // 同一期连续入刊时，仅检查新附件。手动翻期或重载仍重新核实文件。
+    if (checked) for (const item of checked.values()) {
+      if (item.pdf) pdfs.set(item.pdf, true);
+    }
     for (const item of refs.values()) {
       const url = asset(item.asset_id, scope);
       if (url && !pdfs.has(url)) pdfs.set(url, checkPDF(url));
@@ -544,16 +548,34 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   }
   if (!days.length) empty();
 
-  function filter() {
-    clearUndo();
+  function filter(previous) {
+    if (!previous) clearUndo();
     for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.value === direction));
     const cards = issue.cards.filter(card => (!direction || card.direction === direction) &&
       (!sources.value || card.source_id === sources.value));
     const dismissed = card => feedbackFor(card.card_id)?.interest === "dismissed";
     cards.sort((a, b) => dismissed(a) - dismissed(b));
     const lead = cards.find(card => card.kind === "regular" && !dismissed(card));
-    const rows = cards.map(card => story(card, issue.day, evidence, card === lead,
-      feedbackFor(card.card_id), updateDaily, originalCard(card, issue.day)));
+    // 同一张卡继续使用原来的节点，键盘焦点、弹窗返回位置和撤销按钮保持有效。
+    const existing = new Map();
+    if (previous) {
+      const old = new Map(previous.cards.map(card => [card.card_id, card]));
+      for (const row of stories.children) {
+        const id = row.dataset.cardId;
+        if (JSON.stringify(previous.feedback?.[id]) === JSON.stringify(feedbackFor(id))) {
+          existing.set(id, {row, unread:old.get(id)?.unread});
+        }
+      }
+    }
+    const rows = cards.map(card => {
+      const prior = existing.get(card.card_id);
+      if (prior && prior.unread === card.unread && prior.row.classList.contains("lead") === (card === lead)) {
+        prior.row.classList.remove("left", "right", "single");
+        return prior.row;
+      }
+      return story(card, issue.day, evidence, card === lead,
+        feedbackFor(card.card_id), updateDaily, originalCard(card, issue.day));
+    });
     // 短讯独占一行，前后的普通卡各自配对。
     for (let i = 0; i < rows.length; i++) {
       if (!rows[i].classList.contains("regular")) continue;
@@ -562,7 +584,13 @@ export async function openReader(days, topics, request, epoch, settings, prepare
         rows[++i].classList.add("right");
       } else rows[i].classList.add("single");
     }
-    stories.replaceChildren(...rows);
+    if (previous) {
+      const keep = new Set(rows);
+      for (const row of [...stories.children]) if (!keep.has(row)) row.remove();
+      rows.forEach((row, i) => {
+        if (stories.children[i] !== row) stories.insertBefore(row, stories.children[i] ?? null);
+      });
+    } else stories.replaceChildren(...rows);
     status.hidden = true;
     if (!cards.length) message("没有符合条件的内容", button("重置筛选", "primary", () => {
       direction = sources.value = "";
@@ -571,7 +599,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     }));
   }
 
-  async function turn(index, restore, background = false) {
+  async function turn(index, restore, background = false, live = false) {
     const key = ++generation;
     const day = days[index];
     if (!background) {
@@ -587,13 +615,13 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       stories.replaceChildren();
     }
     try {
-      const loaded = await loadIssue(day);
+      const loaded = await loadIssue(day, live && background ? evidence : null);
       if (key !== generation) return;
       // 追加过程中仍可滚动、筛选和翻期，替换前才记录实际在读的卡片。
       if (background) restore = position();
-      const previous = issue?.day === day ? issue.feedback : null;
+      const previous = issue?.day === day ? issue : null;
       [issue, evidence] = loaded;
-      for (const [id, saved] of Object.entries(previous ?? {})) mergeFeedback(id, saved);
+      for (const [id, saved] of Object.entries(previous?.feedback ?? {})) mergeFeedback(id, saved);
       warn(issue.notice);
       if (day === preparedDay) preparedDay = null;
       const counts = new Map();
@@ -607,7 +635,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       get("filters").append(get("directory"));
       get("edition").textContent = editionLabel(day, issue.cards);
       document.title = day + " · 朝闻道日报";
-      filter();
+      filter(live ? previous : null);
       if (restore) {
         const anchor = restore.card && [...stories.children].find(row => row.dataset.cardId === restore.card);
         if (anchor) window.scrollBy(0, anchor.getBoundingClientRect().top - restore.offset);
@@ -643,7 +671,11 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   }
 
   // 按日期恢复而非按下拉框序号，新增一期不改变当前正在读的那一期。
-  async function sync(day, passive = false) {
+  async function sync(day, {passive = false, live = false} = {}) {
+    if (live && passive && days.includes(day)) {
+      if (root.hidden && !dates.disabled && dates.value === day) await turn(dates.selectedIndex, null, true, true);
+      return;
+    }
     const result = await request("/bootstrap");
     if (expired || result.library_epoch !== epoch) throw Object.assign(Error(), {code:"stale_library"});
     if (result.state !== "ready") throw Error();
@@ -661,7 +693,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     get("older").disabled = dates.selectedIndex === days.length - 1;
     get("newer").disabled = dates.selectedIndex === 0;
     if (!current.day || current.day === day) {
-      await turn(dates.selectedIndex, current, !!current.day && issue?.day === day && stories.childElementCount > 0);
+      await turn(dates.selectedIndex, current, !!current.day && issue?.day === day, live);
     }
   }
 
@@ -799,7 +831,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     tab.value = topic;
     tabs.append(tab);
   }
-  sources.onchange = filter;
+  sources.onchange = () => filter();
   for (const day of days) dates.add(new Option(day.replaceAll("-", "."), day));
   dates.onchange = () => turn(dates.selectedIndex);
   get("older").onclick = () => turn(dates.selectedIndex + 1);

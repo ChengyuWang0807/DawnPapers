@@ -75,6 +75,77 @@ class TaskTests(unittest.TestCase):
           taskReplies.push({...state,revision:0});
         """)
 
+    def test_running_publications_appear_without_interrupting_reading(self):
+        self.run_reader("""
+          const first = {...job,action:"generate",saved:1,published_revision:1,first_new_card_id:"k-p"};
+          const next = {...first,saved:2,published_revision:2};
+          const one = {...sample.issue,cards:sample.issue.cards.slice(0,1)};
+          const two = {...sample.issue,revision:2,cards:sample.issue.cards.slice(0,2)};
+          const end = {...next,status:"done"};
+          taskReplies.push({...first,saved:0,published_revision:undefined,first_new_card_id:null},
+                           first,first,next,end,{...state,revision:2,job:end});
+          $("generate").click(); await settle();
+          assert(!$("stories").children.length && $("task-view").hidden, "只有线索时不提前展示内容");
+          responses.push(ready,one);
+          await tick();
+          const article=find("#stories .lead"), button=article.querySelector(".expand");
+          assert($("stories").children.length===1 && !$("task-view").hidden && !$("task-stop").hidden &&
+                 $("task-meter").value===1 && pdfChecks===1,"任务未结束就能看第一条");
+          button.click();
+          const requestCount=calls.length;
+          await tick();
+          assert(calls.length===requestCount && $("detail").open,"相同版本不重复取正文");
+          responses.push(two);
+          await tick();
+          assert($("stories").children.length===2 && $("detail").open && button.isConnected &&
+                 pdfChecks===1 && $("task-meter").value===2,"新卡不打断详情或重查旧 PDF");
+          $("detail").close(); await settle();
+          assert(button===document.activeElement,"关闭详情回到原来的按钮");
+          responses.push(ready,two);
+          await tick();
+          assert($("stories").children.length===2 && $("task-stop").hidden && button===document.activeElement &&
+                 pdfChecks===1 && !taskReplies.length && !responses.length,"收尾不丢焦点、不重复追加");
+        """, """
+          let tick,pdfChecks=0;
+          const timer=window.setTimeout, fetchMock=window.fetch;
+          window.setTimeout=(fn,ms,...args)=>ms>=2000 ? (tick=fn,0) : timer(fn,ms,...args);
+          window.fetch=(path,options)=>{
+            if(options.method==="HEAD") pdfChecks++;
+            return fetchMock(path,options);
+          };
+          pdfFiles.add("/assets/pdf-espa?epoch=e1");
+          responses.splice(0,2,{...ready,issue_days:[]});
+          taskReplies.push({...state,revision:0});
+        """)
+
+    def test_external_task_respects_filter_and_preparation(self):
+        self.run_reader("""
+          $("sources").value="X"; $("sources").dispatchEvent(new Event("change"));
+          const original=find("#stories article");
+          const draft={...job,day:"2026-12-27",draft:true,published_revision:2,first_new_card_id:"other"};
+          taskReplies.push({...state,job:draft},draft);
+          const start=calls.length;
+          await tick(); await tick();
+          assert(calls.length===start && $("task-view").hidden,"前夜预备稿不触发读稿");
+          Object.defineProperty(document,"hidden",{value:false,configurable:true});
+          taskReplies.push({...state,job},{...job,saved:1,published_revision:2,first_new_card_id:"new"});
+          document.dispatchEvent(new Event("visibilitychange")); await settle();
+          responses.push(updated);
+          await tick();
+          assert(original.isConnected && $("sources").value==="X" && $("stories").children.length===1 &&
+                 !$("task-view").hidden && !responses.length,"其他窗口开始追加仍保留当前筛选");
+          $("task-view").click(); await settle();
+          assert($("task-view").textContent.includes("清除筛选") && $("sources").value==="X","等待用户决定是否清除");
+          $("task-view").click(); await settle();
+          assert(find(".fresh").dataset.cardId==="new" && taskCalls.every(c=>c.method==="GET"),
+                 "进行中允许主动定位，不重复提交任务");
+        """, """
+          let tick;
+          const timer=window.setTimeout;
+          window.setTimeout=(fn,ms,...args)=>ms>=2000 ? (tick=fn,0) : timer(fn,ms,...args);
+          taskReplies.push(state);
+        """)
+
     def test_empty_single_long_title_briefs_and_reading_position(self):
         self.run_reader("""
           assert(!$("generate").hidden && !$("paper-status").hidden && !$("stories").children.length,
@@ -375,7 +446,7 @@ class TaskTests(unittest.TestCase):
           taskReplies.push(scheduled,stopped,{...state,job:stopped}); responses.push(ready,sample.issue);
           $("task-stop").click(); await settle();
           assert(taskCalls.at(-2).path==="/tasks/job-1/cancel" && $("task-stop").hidden &&
-                 delay===300000 && !$("task-info").innerText.includes("09:15"),"停止等待后不再提示自动重试");
+                 delay===(document.hidden ? 300000 : 10000) && !$("task-info").innerText.includes("09:15"),"停止等待后不再提示自动重试");
         """, WAITING, width=375)
 
     def test_retry_wait_rollover_and_library_change(self):
@@ -605,7 +676,7 @@ class TaskTests(unittest.TestCase):
         ""","""
           let nextCheck;
           const timer=window.setTimeout;
-          window.setTimeout=(fn,delay,...args)=>delay===300000 ? (nextCheck=fn,0) : timer(fn,delay,...args);
+          window.setTimeout=(fn,delay,...args)=>delay>=10000 ? (nextCheck=fn,0) : timer(fn,delay,...args);
           taskReplies.push(state);
         """,width=375)
 
