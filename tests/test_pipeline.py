@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 import json
+from threading import Event
 from unittest.mock import patch
 
 from dawn_papers import artifacts, catalog, feedback, jobs, pipeline, publication, reading, store
@@ -101,6 +102,65 @@ class PipelineTests(TempLibrary):
         self.assertTrue(pipeline._eligible(dict(notice, phase="已发券"), self.clock))
         self.assertTrue(pipeline._eligible(dict(notice, event_at="2026-07-11T23:30:00+00:00"), self.clock))
 
+    def test_first_card_visible_before_second_verification_finishes(self):
+        second, resume = Event(), Event()
+
+        def hold(row, folder, **kwargs):
+            if self.verify.call_count == 2:
+                second.set()
+                if not resume.wait(10):
+                    raise TimeoutError
+            return verify(row, folder)
+
+        self.verify.side_effect = hold
+        self.fetcher.return_value = (batch(2), [report()])
+        with patch.object(self.manager, "export", wraps=self.manager.export) as export:
+            job = self.manager.submit(self.request(), batch=2)
+            try:
+                self.assertTrue(second.wait(10))
+                live = self.manager.status(self.epoch, job["job_id"])
+                self.assertEqual((live["status"], live["saved"]), ("running", 1))
+                issue = self.issue()
+                self.assertEqual(live["published_revision"], issue["revision"])
+                self.assertEqual([c["card_id"] for c in issue["cards"]], [live["first_new_card_id"]])
+                self.assertTrue(issue["cards"][0]["detail"])
+                self.assertEqual(self.model.call_count, 2)  # 一次精排、一次写卡。
+            finally:
+                resume.set()
+                self.wait_unlock()
+            export.assert_called_once()
+        final = self.manager.status(self.epoch, job["job_id"])
+        self.assertEqual((final["status"], final["saved"]), ("done", 2))
+        self.assertEqual(final["published_revision"], live["published_revision"] + 1)
+        self.assertEqual(self.model.call_count, 3)
+
+    def test_cancel_after_first_card_exports_only_committed_content(self):
+        def stop_on_second(row, folder, **kwargs):
+            if self.verify.call_count == 2:
+                with self.manager.library(self.epoch) as (db, _, _):
+                    key = jobs._load(db)["job_id"]
+                self.control(key, op="cancel")
+            return verify(row, folder)
+
+        self.verify.side_effect = stop_on_second
+        result = self.generate(batch(10))
+        self.assertEqual((result["status"], result["saved"]), ("cancelled", 1))
+        self.assertEqual(result["published_revision"], self.issue()["revision"])
+        self.assertEqual(len(self.issue()["cards"]), 1)
+        self.assertEqual(len(list(self.folder.rglob("summary.md"))), 1)
+
+    def test_hidden_draft_still_writes_in_batches_without_public_revision(self):
+        self.fetcher.return_value = (batch(3), [report()])
+        tomorrow = (self.clock.date() + timedelta(days=1)).isoformat()
+        with patch.object(self.manager, "_eligible"), patch.object(self.manager, "export") as export:
+            draft = self.manager.submit(dict(self.request(), day=tomorrow), batch=3, draft=True,
+                                        automatic_key="mock-evening", wait=True)
+            export.assert_not_called()
+        self.assertEqual((draft["status"], draft["saved"]), ("done", 3))
+        self.assertNotIn("published_revision", draft)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertFalse(self.manager.bootstrap()["issue_days"])
+
     def test_fifty_initial_and_fifty_more_in_one_issue(self):
         self.save(initial_limit=50, append_count=50)
         first = self.generate(batch(100))
@@ -108,6 +168,7 @@ class PipelineTests(TempLibrary):
         original = [c["card_id"] for c in self.issue()["cards"]]
         more = self.append()
         self.assertEqual((more["target"], more["saved"], more["status"]), (50, 50, "done"))
+        self.assertEqual((first["published_revision"], more["published_revision"]), (50, 100))
         ids = [c["card_id"] for c in self.issue()["cards"]]
         self.assertEqual(ids[:50], original)
         self.assertEqual(len(set(ids)), 100)
@@ -188,6 +249,7 @@ class PipelineTests(TempLibrary):
         revision = self.issue()["revision"]
         updated = self.manager.submit(self.request("check", revision=revision), wait=True)
         self.assertEqual(updated["target"], 0)
+        self.assertNotIn("published_revision", updated)
         self.assertEqual(len(self.issue()["cards"]), 15)
 
     def test_failed_write_does_not_mark_checked_items_as_rejected(self):
@@ -203,8 +265,8 @@ class PipelineTests(TempLibrary):
         result = self.generate(batch(13, material="paper"))
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["saved"], written_batches[0])
-        self.assertLessEqual(max(written_batches), 3)
-        self.assertEqual(len(written_batches), 2)
+        self.assertEqual(written_batches, [1, 1])
+        self.assertEqual(result["published_revision"], self.issue()["revision"])
         self.assertTrue(any("超时" in w for w in result["warnings"]))
         self.assertFalse(any("未通过核验" in w for w in result["warnings"]))
         earlier = self.issue()["cards"]
@@ -217,6 +279,8 @@ class PipelineTests(TempLibrary):
         self.assertTrue(all("target" not in json.loads(c.args[0].splitlines()[-1])
                             for c in self.model.call_args_list))
         self.assertEqual((saved["saved"], saved["pdf_count"]), (10, 10))
+        self.assertEqual(saved["published_revision"], result["published_revision"] + 9)
+        self.assertEqual(self.model.call_count, 9)
         self.assertEqual(len(self.issue()["cards"]), 10)
         self.assertEqual(self.issue()["cards"][:len(earlier)], earlier)
 
@@ -484,7 +548,7 @@ class PipelineTests(TempLibrary):
         self.assertEqual(self.issue()["cards"][0]["source_id"], "arXiv")
         self.assertLessEqual(len(self.fetcher.call_args.kwargs["queries"]), 3)
 
-    def test_two_valid_alternates_are_written_in_one_batch(self):
+    def test_two_valid_alternates_published_individually_without_reselection(self):
         self.save(initial_limit=2)
 
         def select(prompt, schema, **options):
@@ -503,7 +567,8 @@ class PipelineTests(TempLibrary):
         self.verify.side_effect = two_good
         result = self.generate(batch(4))
         self.assertEqual(result["saved"], 2)
-        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(result["published_revision"], 2)
+        self.assertEqual(self.model.call_count, 3)
 
     def test_old_paper_requires_a_new_verified_revision(self):
         self.save(initial_limit=1)

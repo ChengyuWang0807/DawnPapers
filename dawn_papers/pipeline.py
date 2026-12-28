@@ -8,7 +8,7 @@ from . import ai, artifacts, collect, evidence, publication, reading
 from .jobs import Stopped
 from .service import SetupError
 
-BATCH_SIZE = 3
+DRAFT_BATCH_SIZE = 3
 
 
 def _record(task, result):
@@ -102,6 +102,7 @@ class Editor:
         self.attempted = set()
         self.seen = set()
         self.touched = False
+        self.export_pending = False
         self.failed_checks = 0
         self.model_failed = False
         self.empty_reason = ""
@@ -294,6 +295,7 @@ class Editor:
             if self.draft:
                 task.job["pdf_count"] += sum(1 for e in entries[:result["saved"]] if e["assets"])
             else:
+                task.job["published_revision"] = result["revision"]
                 before = {c["card_id"] for c in (self.original or {}).get("cards", [])}
                 self.original = reading.read_issue(db, directory, self.day)
                 task.job["pdf_count"] += sum(1 for e in entries if e["assets"]
@@ -304,12 +306,16 @@ class Editor:
             self.used.update(e for entry in entries for e in entry["card"]["event_ids"])
             self.touched = True
             self.delta += result["saved"] + result["briefs"]
-        if not self.draft:
-            self.export()
+        self.export_pending = not self.draft
 
     def export(self):
         task = self.task
-        task.update(stage="保存离线日报和单篇总结", message="")
+        try:
+            task.update(stage="保存离线日报和单篇总结", message="")
+        except Stopped:
+            # 显式停止时只导出已提交的正文。export 会重新核对当前资料库身份。
+            task.manager.export(task.epoch, self.day)
+            return
         try:
             export = task.manager.export(task.epoch, self.day)
             if export["failed"] or export["warnings"]:
@@ -327,8 +333,10 @@ class Editor:
         while pending:
             batch = []
             need = task.remaining
-            # 网络中断时已完成的批次可立即阅读，手动重试再缩小单次写作量。
-            size = 2 if task.job["attempt"] > 1 else BATCH_SIZE
+            # 正式日报逐条核验、写卡和提交，不等下一条。未公开的前夜稿仍合批写作。
+            size = 1
+            if self.draft:
+                size = 2 if task.job["attempt"] > 1 else DRAFT_BATCH_SIZE
             while pending and len(batch) < size:
                 item = pending.pop(0)
                 if item["kind"] == "brief":
@@ -403,7 +411,7 @@ class Editor:
         self.attempted.update(by_id)
         self.compose(items)
         if task.remaining and not self.model_failed:
-            # compose 在每一批前重算缺额，一起写入已核验的候补。
+            # compose 按剩余缺额依次尝试候补。
             self.compose([by_id[key] for key in result.get("alternates", []) if key in by_id])
         self.read()
 
@@ -418,7 +426,7 @@ class Editor:
         self.read()
         if task.job["attempt"] > 1 and self.original and not self.draft:
             # 上次也许在数据库提交后、写入离线副本前退出。补导不再调用模型。
-            self.export()
+            self.export_pending = True
             if self._fulfilled():
                 return "done", "已核对上次保存的内容及离线副本。"
         task.update(found=len(self.seen))
@@ -498,4 +506,10 @@ class Editor:
 
 
 def generate(task):
-    return Editor(task).run()
+    editor = Editor(task)
+    try:
+        return editor.run()
+    finally:
+        # 网页直接读每次提交的版本。整期 HTML 和单篇总结在本次结束时统一导出。
+        if editor.export_pending:
+            editor.export()
