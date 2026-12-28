@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f7f4eb">
+<meta name="description" content="36 秒认识朝闻道，跟着 3 分钟教学视频生成第一份 AI 技术日报，找到论文里的原话。">
+<title>朝闻道 · 宣传片与使用教程</title>
+<style>
+:root{--paper:#f7f4eb;--ink:#211e19;--quiet:#695f53;--red:#aa311d;--line:#cec7b9;--serif:"Noto Serif SC","Songti SC","SimSun",serif}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.65 "PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+a,button{font:inherit;color:inherit;text-underline-offset:4px;cursor:pointer}button{padding:0;border:none;background:none;text-align:inherit}
+a:hover,button:hover{color:var(--red)}a:focus-visible,button:focus-visible,video:focus-visible{outline:3px solid #2b6697;outline-offset:4px}
+a{text-decoration:none}p,h1,h2,h3{margin:0}h1,h2,h3{font-family:var(--serif);line-height:1.3}
+main{width:min(1220px,92vw);margin:26px auto 40px}
+header,.links,.brand,.mast,.action,.item,.row,.head,.bottom,footer{display:flex;align-items:center}
+header,.mast,.bottom,footer,.head{justify-content:space-between}
+header{border-top:3px solid var(--ink);border-bottom:1px solid var(--ink);padding:15px 0 16px;gap:20px}
+.brand{gap:13px}.word{font:900 36px/1 var(--serif);letter-spacing:.05em}.stamp{display:inline-grid;place-items:center;font:700 12px/1.16 var(--serif);color:var(--red);border:1.5px solid currentColor;padding:2px 3px;border-radius:2px;margin-left:-10px;transform:rotate(3deg)}
+.en{font:italic 19px Georgia,serif;border-left:1px solid var(--line);padding-left:14px;color:var(--quiet)}
+.links{gap:22px;font-size:14px}.links a{white-space:nowrap}.button{background:var(--red);color:white;padding:9px 16px;border-radius:4px;font-weight:600}.button:hover{color:white;background:#8e2415}
+.mast{margin:25px 0 18px;align-items:baseline;gap:12px}h1{font-size:clamp(23px,3vw,34px);letter-spacing:.02em}.mast span{font:italic 17px Georgia,serif;color:var(--red)}
+.watch{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:32px;align-items:start}
+.screen{position:relative;background:#211e19;display:grid;place-items:center;border-radius:7px;overflow:hidden;aspect-ratio:16/9;box-shadow:0 0 0 1px #211e1926,0 8px 25px #4e3e2912}
+video{display:block;width:100%;height:100%;max-width:100%;min-height:0;object-fit:contain;grid-area:1/1}
+.screen.tall{aspect-ratio:auto;height:clamp(450px,68vh,800px);background:#221f1b}.screen.tall video{height:100%;max-height:clamp(450px,68vh,800px)}
+#play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#1c180e07}
+#play[hidden],[hidden]{display:none!important}
+#play span{border:2px solid #fff;box-shadow:0 3px 16px #21160e44;background:#ad2e1cee;display:grid;place-items:center;border-radius:100%;width:clamp(54px,6vw,76px);aspect-ratio:1;color:#fff;transition:transform .17s}
+#play:hover span{transform:scale(1.06)}#play svg{margin-left:4px;width:37%;fill:currentColor}
+#play:focus-visible{outline-offset:-6px}
+#error{color:var(--red);margin-top:12px}
+aside{border-top:2px solid var(--ink)}
+.head{padding:12px 0 11px;border-bottom:1px solid var(--line)}
+h2{font-size:21px}small{font-size:13px;color:var(--quiet)}
+.item{width:100%;padding:14px 4px;gap:13px;border-bottom:1px solid var(--line);text-align:left;position:relative}
+.item img{width:99px;height:61px;border-radius:3px;object-fit:contain;background:#272622;box-shadow:0 0 0 1px #87785c33}
+.item b{font-size:16px;font-weight:650;display:block}.item small{display:block;padding-top:3px;font:14px/1.6 Georgia,serif;font-variant-numeric:tabular-nums}
+.item[aria-current=true] b{color:var(--red)}.item[aria-current=true] img{box-shadow:0 0 0 2px var(--red)}
+.item[aria-current=true]:after{content:"";margin-left:auto;margin-right:5px;border-left:8px solid var(--red);border-block:6px solid transparent}
+.note{color:var(--quiet);font-size:14px;margin:19px 2px;line-height:1.85}
+.bottom{flex-wrap:wrap;gap:10px;margin:15px 0 21px}#hint{font-size:15px;color:var(--quiet)}.action{gap:17px;font-size:14px;color:var(--red)}.action a:hover,.action button:hover,footer a:hover{text-decoration:underline}
+.chapters{border-block:1px solid var(--ink);padding:17px 0 15px}
+.chapters h2{display:inline-flex;align-items:baseline;gap:14px}
+.chapters h2 small{font:13px "Microsoft YaHei",sans-serif;color:var(--quiet)}
+#chapters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 26px;margin-top:11px}
+.row{gap:12px;padding:10px 3px;border-top:1px solid var(--line);text-align:left;font-size:15px;min-height:46px}
+.row time{flex:none;font:15px Georgia,serif;color:var(--quiet);font-variant-numeric:tabular-nums}
+.row[aria-current=true],.row[aria-current=true] time{color:var(--red);font-weight:700}
+.row[aria-current=true]:after{content:"";margin-left:auto;width:6px;height:6px;background:var(--red);border-radius:50%}
+footer{gap:12px;font-size:13px;margin-top:14px;color:var(--quiet)}footer a{color:var(--red)}
+@media(max-width:990px){.watch{grid-template-columns:minmax(0,1fr) 250px;gap:20px}.item{gap:10px;padding:12px 3px}.item img{width:82px;height:51px}.item b{font-size:15px}.note{font-size:13px}.bottom{margin-bottom:14px}.en{display:none}#chapters{grid-template-columns:repeat(2,minmax(0,1fr))}.links{gap:16px}}
+@media(max-width:760px){
+main{margin-top:13px;width:92%}header{padding:13px 0;gap:6px}.word{font-size:28px}.stamp{font-size:10px}.brand{gap:12px}
+.links{font-size:13px;gap:12px}.links .repository{display:none}.button{padding:7px 10px}
+.mast{margin:19px 0 13px;gap:7px}.mast span{font-size:15px}
+.watch{display:flex;flex-direction:column;gap:4px}.left,aside{width:100%}
+.screen.tall{height:min(60svh,155vw)}.screen.tall video{max-height:min(60svh,155vw)}
+aside{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px;border-top:0}
+.head{display:none}.item{display:block;text-align:center;border-bottom:0;padding:4px 0 10px}.item img{width:100%;height:auto;aspect-ratio:16/9;display:block;margin-bottom:7px}
+.item b{font-size:14px}.item small{padding-top:0;font-size:13px}.item[aria-current=true]:after{display:none}.item[aria-current=true]{border-bottom:2px solid var(--red)}
+.note{grid-column:1/-1;margin:1px 0 14px}.bottom{margin:12px 0 14px}#hint{font-size:14px}
+footer{flex-wrap:wrap;justify-content:flex-start}.row{font-size:14px;gap:8px}#chapters{gap:0 14px}.row time{font-size:14px}.chapters h2{font-size:20px}
+}
+@media(max-width:440px){.links .windows{display:none}.item b{font-size:13px}.mast span{display:none}h1{font-size:22px}.row[aria-current=true]:after{display:none}.row{min-height:49px;padding:9px 1px}.note{line-height:1.6}.row time{font-size:13px}}
+@media(max-width:355px){#chapters{grid-template-columns:1fr}.word{font-size:25px}.item b{font-size:12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body><main>
+<header>
+<a class="brand" href="https://github.com/ChengyuWang0807/DawnPapers" aria-label="朝闻道 GitHub 仓库"><span class="word">朝闻道</span><span class="stamp" aria-hidden="true">日<br>报</span><span class="en">DawnPapers</span></a>
+<nav class="links" aria-label="项目链接"><a class="repository" href="https://github.com/ChengyuWang0807/DawnPapers">GitHub ↗</a><a class="windows" href="https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.3">Windows 版</a><a class="button" href="https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.3/DawnPapers-Videos-1.0.3-QR.zip">下载合集 ↓</a></nav>
+</header>
+<div class="mast"><h1 id="title">36 秒认识朝闻道</h1><span id="count">01 / 03</span></div>
+<div class="watch">
+<div class="left">
+<div class="screen" id="screen">
+<video id="film" playsinline preload="none" poster="landscape.jpg" aria-labelledby="title" controls src="DawnPapers-Landscape.mp4">请使用支持 MP4 的浏览器。</video>
+<button id="play" hidden aria-label="播放视频"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 1.5v21L22 12Z"/></svg></span></button>
+</div>
+<p role="alert" id="error" hidden>视频暂时未能加载。可点击「打开视频」重试，或下载合集后离线观看。</p>
+<div class="bottom"><p id="hint"></p><div class="action"><a id="open" href="DawnPapers-Landscape.mp4" target="_blank" rel="noopener">打开视频 ↗</a><button id="copy" hidden>复制链接</button></div></div></div>
+<aside aria-label="选择视频">
+<div class="head"><h2>视频目录</h2><small>3 部</small></div>
+<a class="item" href="#promo" data-id="promo" aria-current="true"><img src="landscape.jpg" alt=""><span><b>宣传片 · 横屏</b><small>00:36　16:9</small></span></a>
+<a class="item" href="#vertical" data-id="vertical"><img src="vertical.jpg" alt=""><span><b>宣传片 · 竖屏</b><small>00:36　9:16</small></span></a>
+<a class="item" href="#guide" data-id="guide"><img src="guide.jpg" alt=""><span><b>使用教程</b><small>03:04　16:9</small></span></a>
+<p class="note">视频使用 1.0.3 版样刊演示。创建日报和追加内容需要联网，并使用已登录且有可用额度的 Codex CLI。</p>
+</aside>
+</div>
+<section class="chapters"><h2 id="section">片中看点<small>点选后从这里播放</small></h2><div id="chapters"></div></section>
+<footer><span>中文合成配音 · 内嵌中文字幕 · 片尾可扫码获取 Windows 版</span><div><a href="https://github.com/ChengyuWang0807/DawnPapers/blob/main/docs/使用说明.md">图文说明</a>　<a href="https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.3">获取 Windows 版 ↗</a></div></footer>
+<noscript><p>横屏宣传片见上方。也可以直接打开 <a href="DawnPapers-Vertical.mp4">竖屏宣传片</a> 和 <a href="DawnPapers-Guide.mp4">使用教程</a>。</p></noscript>
+</main>
+<script>
+const $=s=>document.querySelector(s), tabs=[...document.querySelectorAll('.item')], vid=$('#film'), cover=$('#play');
+const films={
+promo:['Landscape','36 秒认识朝闻道','从一条消息，找到论文中对应的那句话。'],
+vertical:['Vertical','36 秒认识朝闻道 · 竖屏','手机竖屏观看，同一段演示，保留片尾二维码。'],
+guide:['Guide','从第一份日报到论文原文','跟着教程完成设置、核对原文，再把资料保存到本地。']
+};
+const promo=[[0,'哪条值得读？'],[6.90,'选择研究方向'],[12,'核对 62 项'],[18.57,'收藏和追加'],[25.13,'定时和追问'],[32.22,'获取 Windows 版']];
+const guide=[[0,'从问题开始'],[11.74,'首次设置'],[31.31,'生成日报'],[59.94,'核对原文'],[83.24,'收藏和搜索'],[107.71,'追加内容'],[120.38,'保存离线版'],[129.34,'个人设置'],[148.47,'定时和更新'],[166.77,'用 Codex 追问'],[178.18,'获取 Windows 版']];
+let current='', marks=[], buttons=[], pending=0;
+function ts(t){return [Math.floor(Math.round(t)/60),Math.round(t)%60].map(v=>('0'+v).slice(-2)).join(':')}
+function highlight(){
+ let ix=0;marks.forEach((m,i)=>{if(vid.currentTime+.035>=m[0])ix=i});
+ buttons.forEach((a,i)=>a.setAttribute('aria-current',i===ix?'true':'false'))
+}
+function safeplay(){
+ vid.controls=true;cover.hidden=true;
+ vid.play().catch(e=>{if(e.name!=='AbortError'){cover.hidden=false;if(e.name!=='NotAllowedError')$('#error').hidden=false}})
+}
+function go(sec,play=true){
+ pending=sec;
+ if(vid.readyState>0){vid.currentTime=sec;pending=0}
+ else if(sec>0){vid.preload='metadata';vid.load()}
+ if(play)safeplay();
+}
+function choose(key,autoplay=false,sec=0){
+ if(!Object.prototype.hasOwnProperty.call(films,key))key='promo';
+ const [file,title,hint]=films[key];
+ const ix=tabs.findIndex(a=>a.dataset.id===key);
+ vid.pause();pending=0;current=key;
+ $('#screen').classList.toggle('tall',key==='vertical');
+ $('#title').textContent=title;$('#hint').textContent=hint;$('#count').textContent='0'+(ix+1)+' / 03';
+ document.title=title+' · 朝闻道';
+ $('#error').hidden=true;cover.hidden=false;
+ vid.controls=false;vid.preload='none';vid.poster=file.toLowerCase()+'.jpg';vid.src='DawnPapers-'+file+'.mp4';$('#open').href=vid.src;
+ tabs.forEach(t=>t.setAttribute('aria-current',t.dataset.id===key?'true':'false'));
+ marks=key==='guide'?guide:promo;
+ $('#section').firstChild.textContent=key==='guide'?'教程章节':'片中看点';
+ $('#chapters').replaceChildren();
+ buttons=marks.map(([at,label])=>{
+  const b=document.createElement('button');b.className='row';
+  const t=document.createElement('time');t.textContent=ts(at);b.append(t,document.createTextNode(label));b.onclick=()=>{
+   go(at);if($('#screen').getBoundingClientRect().top<0)$('#screen').scrollIntoView({block:'start'});
+  };
+  $('#chapters').append(b);return b;
+ });
+ highlight();if(autoplay||sec>0)go(sec,autoplay)
+}
+function route(){
+ const [k,s]=location.hash.slice(1).split('@');choose(k||'promo',false,Math.max(0,Math.min(Number(s)||0,k==='guide'?183:35)))
+}
+vid.addEventListener('loadedmetadata',()=>{if(pending>0){vid.currentTime=pending;pending=0}});
+vid.addEventListener('play',()=>{cover.hidden=true;$('#error').hidden=true});
+vid.addEventListener('error',()=>{if(!vid.error)return;vid.controls=true;$('#error').hidden=false;cover.hidden=true});
+vid.addEventListener('timeupdate',highlight);vid.addEventListener('ended',()=>{vid.controls=false;cover.hidden=false});
+cover.onclick=safeplay;
+tabs.forEach(a=>a.onclick=e=>{
+ if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+ e.preventDefault();const k=a.dataset.id;
+ if(location.hash!==a.hash){try{history.pushState(null,'',a.hash)}catch{}}
+ choose(k,true);
+ if($('#screen').getBoundingClientRect().top<0)$('#screen').scrollIntoView({block:'start'})
+});
+window.addEventListener('hashchange',route);
+if(location.protocol==='https:'&&navigator.clipboard){
+ const copy=$('#copy');copy.hidden=false;
+ copy.onclick=async()=>{const u=location.origin+location.pathname+'#'+current;
+ try{await navigator.clipboard.writeText(u);copy.textContent='链接已复制'}catch{copy.textContent='可复制地址栏链接'}
+ setTimeout(()=>copy.textContent='复制链接',2200)}
+}
+route();
+</script></body></html>
