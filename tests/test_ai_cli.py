@@ -95,6 +95,24 @@ class RunnerTests(unittest.TestCase):
         return ai_cli.run("中文资料，不能拼进参数", {"type": "object"},
                           cancelled=stopped, timeout=timeout)
 
+    def test_single_source_can_return_fifty_detailed_cards_in_one_process(self):
+        result, usage = self.invoke("""
+import json
+from pathlib import Path
+data = dict(cards=[dict(detail='说明' * 900) for _ in range(50)])
+Path('result.json').write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+print(json.dumps({'type':'turn.completed','usage':{'output_tokens': 42}}))
+""")
+        self.assertEqual((len(result["cards"]), len(self.workdirs)), (50, 1))
+        self.assertEqual(usage, {"output_tokens": 42})
+        with self.assertRaises(ai_cli.InvalidResult):
+            self.invoke("""
+import json
+from pathlib import Path
+Path('result.json').write_text(json.dumps({'x': 'x' * 2000001}), encoding='utf-8')
+print(json.dumps({'type':'turn.completed'}))
+""")
+
     def test_private_stdin_usage_and_cleanup(self):
         with patch.dict(os.environ, {"PRIVATE_TEST_KEY": "do-not-inherit"}):
             for _ in range(2):

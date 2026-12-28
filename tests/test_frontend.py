@@ -38,6 +38,8 @@ def page(folder, scenario, *, startup="", query="?settings=1"):
                             "\nreturn { " + library_exports + " }; })();")
     reader = reader.replace('import { taskPanel, timeLabel, coverageLabel } from "./tasks.js";', tasks)
     script = script.replace('import { timeLabel } from "./tasks.js";', "")
+    script = script.replace('import { programUpdates } from "./updates.js";',
+                            (STATIC / "updates.js").read_text(encoding="utf-8"))
     script = script.replace('import { scheduleEditor } from "./schedule.js";',
                             (STATIC / "schedule.js").read_text(encoding="utf-8"))
     script = script.replace('import { openReader } from "./reader.js";', reader)
@@ -335,6 +337,52 @@ class FrontendTests(unittest.TestCase):
           assert(noSave() && $("restore").hidden && !$("research_preference").value &&
                  last().path === "/bootstrap", "代号变化禁止重放和跨库恢复");
         """, startup="responses[0] = sample.ready;")
+
+    def test_program_updates_are_separate_from_report_and_library(self):
+        self.exercise("""
+          assert($("program-updates").open && $("automatic-check").checked, "版本通知定位到更新");
+          assert($("version-download").hidden && $("save").disabled, "无安装包，不显示下载");
+          async function versionClick(id, response) {
+            responses.push(response);
+            $(id).click();
+            for (let i=0; i<80 && $("version-check").disabled; i++) await new Promise(r=>setTimeout(r,1));
+            assert(!responses.length && last().path==="/updates" && last().token===sessionToken, "只用程序更新接口");
+          }
+          const available = {...versions, status:"ok", available:"1.0.10",
+            notes:"https://github.com/example/app/releases/tag/v1.0.10",
+            download:"https://github.com/example/app/releases/download/v1.0.10/app.zip"};
+          await versionClick("version-check", available);
+          assert(last().data.action==="check" && !$("version-download").hidden &&
+            $("version-download").href===available.download && $("version-notes").href===available.notes,
+            "更新说明和安装包可分别打开");
+          assert(!$("new-version").hidden && $("save").disabled, "版本检查不改变偏好");
+          await versionClick("automatic-check", {...available,enabled:false});
+          assert(last().data.enabled===false && !$("automatic-check").checked, "自动检查可独立关闭");
+          await versionClick("version-check", {...versions,enabled:false,status:"access"});
+          assert($("version-result").textContent.includes("权限") && $("version-download").hidden &&
+            !$("version-download").hasAttribute("href") && taskCalls.length===0, "无法访问不误报最新");
+        """, width=390, query="?settings=1#program-updates", startup="""
+          const versions = {enabled:true,status:"empty",current:"1.0.9",available:"",wait:86400,
+                            checked:1800000000,notes:"https://github.com/example/app/releases",download:""};
+          responses[0] = {...sample.ready,updates:versions};
+        """)
+
+    def test_source_mode_and_optional_single_cards(self):
+        self.exercise("""
+          $("advanced").open = true;
+          assert(!$("write_one_by_one").checked, "按信息源合并为默认设置");
+          assert(["信息源", "额度", "流量"].every(t => $("write-hint").innerText.includes(t)), "说明代价");
+          $("write_one_by_one").click();
+          const next = structuredClone(sample.ready);
+          next.settings.write_one_by_one = true;
+          next.field_revisions.write_one_by_one++;
+          await click("save", next);
+          assert(JSON.stringify(last().data.changes) === '{"write_one_by_one":true}', "只保存本次更改");
+          assert($("write_one_by_one").checked, "回读逐条模式");
+          $("write_one_by_one").click();
+          await click("save", sample.ready);
+          assert(last().data.changes.write_one_by_one === false, "恢复按来源生成");
+        """, width=390, startup="responses[0] = sample.ready;")
 
     def test_only_batch_counts(self):
         self.exercise("""

@@ -14,7 +14,7 @@ from . import reading, store
 from .service import SetupError, STORAGE_ERRORS
 
 BEIJING = timezone(timedelta(hours=8))
-_PRIVATE = {"epoch", "runner", "topic", "settings_version", "automatic_key", "resume_items"}
+_PRIVATE = {"epoch", "runner", "topic", "settings_version", "automatic_key", "resume_items", "resume_order"}
 STOPPED = {"done", "cancelled", "failed"}
 
 
@@ -288,6 +288,7 @@ class Jobs:
                         if start:
                             if job.get("settings_version") != lib.field_revisions:
                                 job.pop("resume_items", None)
+                                job.pop("resume_order", None)
                             job.update(attempt=job["attempt"] + 1, warnings=[], reason="", message="",
                                        checked=0, total=0, found=0,
                                        attempt_started_at=self.clock().isoformat(timespec="seconds"))
@@ -311,6 +312,7 @@ class Jobs:
                         raise SetupError("operation_conflict", "上一项任务正在结束，请稍后再试。")
                     job.pop("next_retry_at", None)
                     job.update(status="running", stage="核对资料库", runner=uuid4().hex,
+                               write_one_by_one=not job["draft"] and lib.settings["write_one_by_one"],
                                settings_version=lib.field_revisions)
                     _save(db, job, self.clock)
                 db.execute("INSERT INTO job_requests VALUES (?,?,?)",
@@ -446,6 +448,7 @@ class Task:
                         self.job["next_retry_at"] = later.isoformat(timespec="seconds")
                 if status == "done":
                     self.job.pop("resume_items", None)
+                    self.job.pop("resume_order", None)
                 self.job.update(status=status, reason=reason, message="",
                                 stage={"failed": "未全部完成", "done": "已完成", "retry_wait": "等待重试",
                                        "cancelled": "已停止"}[status])

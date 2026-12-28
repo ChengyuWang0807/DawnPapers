@@ -495,13 +495,14 @@ class TaskTests(unittest.TestCase):
           const details = find("#task-info details");
           assert(!details.open && details.textContent.includes("模型用量") &&
             details.textContent.includes("输入 4,123 · 输出 245 tokens") &&
+            details.textContent.includes("写卡请求 2 次（不含筛选）") &&
             details.textContent.includes("2 次尝试，含等待 8 分 25 秒") &&
             !details.textContent.includes("3,998"), "输入不叠加缓存，标明累计时间含等待");
           assert($("task-count").textContent.includes("本次重试用时 25 秒"),"本次与累计分开");
         """, """
           taskReplies.push({...state,job:{...done,attempt:2,started_at:day+"T00:01:00+08:00",
             attempt_started_at:day+"T00:09:00+08:00",updated_at:day+"T00:09:25+08:00",
-            usage:{input_tokens:4123,output_tokens:245,cached_input_tokens:3998}}});
+            usage:{input_tokens:4123,output_tokens:245,cached_input_tokens:3998,write_calls:2}}});
         """)
 
     def test_previous_success_stays_in_footer_and_library_is_clear(self):

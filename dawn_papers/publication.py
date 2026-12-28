@@ -451,12 +451,29 @@ class _Batch:
         return True
 
 
-def publish(db, directory: Path, day, entries, coverage, *, append=False, draft=False, limit=10):
+def _restore_order(rows, order, draft):
+    """只排列本轮的单事件卡片，往期、已在刊的卡和合并短讯保留原位。"""
+    if not order:
+        return
+    rank = {event: n for n, event in enumerate(order)}
+    slots, ranked = [], []
+    for i, row in enumerate(rows):
+        events = (row["card"] if draft else row)["event_ids"]
+        if len(events) == 1 and events[0] in rank:
+            slots.append(i)
+            ranked.append((rank[events[0]], row))
+    ranked.sort(key=lambda pair: pair[0])
+    for i, (_, row) in zip(slots, ranked):
+        rows[i] = row
+
+
+def publish(db, directory: Path, day, entries, coverage, *, append=False, draft=False, limit=10, order=None):
     """先在内存校验合并，再在调用方事务中同时登记附件、正文和登刊记录。"""
-    return _publish(db, directory, day, entries, coverage, append=append, draft=draft, limit=limit)
+    return _publish(db, directory, day, entries, coverage, append=append, draft=draft, limit=limit, order=order)
 
 
-def _publish(db, directory, day, entries, coverage, *, append=False, draft=False, limit, promoting=False):
+def _publish(db, directory, day, entries, coverage, *, append=False, draft=False, limit, promoting=False,
+             order=None):
     if type(limit) is not int or limit < 0 or not isinstance(entries, list):
         raise ValueError("本次数量或条目无效。")
     batch = _Batch(db, day, append)
@@ -484,6 +501,7 @@ def _publish(db, directory, day, entries, coverage, *, append=False, draft=False
     result = batch.result
     if len(batch.log) == before and (not issue["cards"] or combined == old_coverage or result.get("skipped")):
         return result
+    _restore_order(pending["entries"] if draft else issue["cards"], order, draft)
     if draft:
         if not pending["entries"]:
             return result

@@ -103,6 +103,7 @@ class PipelineTests(TempLibrary):
         self.assertTrue(pipeline._eligible(dict(notice, event_at="2026-07-11T23:30:00+00:00"), self.clock))
 
     def test_first_card_visible_before_second_verification_finishes(self):
+        self.save(write_one_by_one=True)
         second, resume = Event(), Event()
 
         def hold(row, folder, **kwargs):
@@ -135,6 +136,7 @@ class PipelineTests(TempLibrary):
         self.assertEqual(self.model.call_count, 3)
 
     def test_cancel_after_first_card_exports_only_committed_content(self):
+        self.save(write_one_by_one=True)
         def stop_on_second(row, folder, **kwargs):
             if self.verify.call_count == 2:
                 with self.manager.library(self.epoch) as (db, _, _):
@@ -150,6 +152,7 @@ class PipelineTests(TempLibrary):
         self.assertEqual(len(list(self.folder.rglob("summary.md"))), 1)
 
     def test_hidden_draft_still_writes_in_batches_without_public_revision(self):
+        self.save(write_one_by_one=True)
         self.fetcher.return_value = (batch(3), [report()])
         tomorrow = (self.clock.date() + timedelta(days=1)).isoformat()
         with patch.object(self.manager, "_eligible"), patch.object(self.manager, "export") as export:
@@ -161,14 +164,93 @@ class PipelineTests(TempLibrary):
         self.assertEqual(self.model.call_count, 2)
         self.assertFalse(self.manager.bootstrap()["issue_days"])
 
+    def test_one_write_per_original_source_even_when_selection_interleaves(self):
+        calls = []
+        ranked = []
+
+        def interleaved(prompt, schema, **kw):
+            result, usage = model(prompt, schema)
+            data = json.loads(prompt.splitlines()[-1])
+            if "target" in data:
+                source = {c["event_id"]: c["source_id"] for c in data["candidates"]}
+                papers = [s for s in result["selected"] if source[s["event_id"]] == "arXiv"]
+                others = [s for s in result["selected"] if source[s["event_id"]] != "arXiv"]
+                result["selected"] = [s for pair in zip(papers, others) for s in pair] + papers[4:]
+                ranked.extend(s["event_id"] for s in result["selected"])
+            else:
+                calls.append([c["source_id"] for c in data["candidates"]])
+                if len(calls) == 2:
+                    current = self.issue()["cards"]
+                    self.assertEqual(len(current), 6)
+                    self.assertTrue(all(c["unread"] for c in current))
+            return result, usage
+
+        self.model.side_effect = interleaved
+        papers = batch(6, "论文", "paper")
+        papers[0]["discovered_via"] = ["甲榜单", "乙榜单"]
+        job = self.generate(papers + [dict(c, source_id="GitHub Releases") for c in batch(4, "发布")])
+        self.assertEqual(calls, [["arXiv"] * 6, ["GitHub Releases"] * 4])
+        self.assertEqual((job["status"], job["saved"], job["published_revision"]), ("done", 10, 2))
+        self.assertEqual((job["usage"]["write_calls"], self.model.call_count), (2, 3))
+        self.assertEqual([c["event_ids"][0] for c in self.issue()["cards"]], ranked)
+        self.assertNotIn("resume_order", job)
+
+    def test_source_retry_keeps_completed_group_without_reselecting(self):
+        calls = []
+        ranked = []
+
+        def fail_second_source(prompt, schema, **kw):
+            data = json.loads(prompt.splitlines()[-1])
+            if "target" in data:
+                result, usage = model(prompt, schema)
+                by_source = {c["event_id"]: c["source_id"] for c in data["candidates"]}
+                result["selected"].sort(key=lambda c: by_source[c["event_id"]] != "乙")
+                result["selected"].insert(1, result["selected"].pop())
+                ranked.extend(s["event_id"] for s in result["selected"])
+                return result, usage
+            calls.append([c["event_id"] for c in data["candidates"]])
+            if len(calls) == 2:
+                raise TimeoutError
+            return model(prompt, schema)
+
+        self.model.side_effect = fail_second_source
+        result = self.generate(batch(6, "甲") + [dict(c, source_id="乙") for c in batch(4, "乙")])
+        first = {c["card_id"] for c in self.issue()["cards"]}
+        self.assertEqual((result["status"], len(first)), ("failed", len(calls[0])))
+        self.assertEqual(result["usage"]["write_calls"], 2)
+        resumed = self.control(result["job_id"])
+        self.assertEqual((resumed["status"], resumed["saved"]), ("done", 10))
+        self.assertEqual((resumed["usage"]["write_calls"], self.model.call_count), (3, 4))
+        self.assertEqual(calls[1], calls[2])
+        self.assertTrue(first.issubset(c["card_id"] for c in self.issue()["cards"]))
+        self.assertEqual([c["event_ids"][0] for c in self.issue()["cards"]], ranked)
+        self.assertNotIn("resume_order", result)
+
+    def test_older_library_defaults_to_source_groups_without_writing_until_save(self):
+        with store.open_library(self.folder, writable=True) as (db, lib):
+            settings, revisions = dict(lib.settings), dict(lib.field_revisions)
+            del settings["write_one_by_one"], revisions["write_one_by_one"]
+            old = (json.dumps(settings), json.dumps(revisions))
+            db.execute("UPDATE library SET settings=?, revisions=?", old)
+        self.assertFalse(store.inspect_library(self.folder).settings["write_one_by_one"])
+        with store.open_library(self.folder) as (db, _):
+            self.assertEqual(tuple(db.execute("SELECT settings,revisions FROM library").fetchone()), old)
+        self.save(write_one_by_one=True)
+        self.assertEqual(store.inspect_library(self.folder).settings, dict(settings, write_one_by_one=True))
+        job = self.generate(batch(10))
+        self.assertEqual((job["usage"]["write_calls"], self.model.call_count), (10, 11))
+
     def test_fifty_initial_and_fifty_more_in_one_issue(self):
         self.save(initial_limit=50, append_count=50)
         first = self.generate(batch(100))
         self.assertEqual((first["target"], first["saved"], first["status"]), (50, 50, "done"))
+        self.assertEqual(first["usage"]["write_calls"], 1)
+        self.assertEqual(self.model.call_args.kwargs["timeout"], 180 + 47 * 30)
         original = [c["card_id"] for c in self.issue()["cards"]]
         more = self.append()
         self.assertEqual((more["target"], more["saved"], more["status"]), (50, 50, "done"))
-        self.assertEqual((first["published_revision"], more["published_revision"]), (50, 100))
+        self.assertEqual((first["published_revision"], more["published_revision"]), (1, 2))
+        self.assertEqual(self.model.call_count, 4)  # 两次精排，两次同源写作。
         ids = [c["card_id"] for c in self.issue()["cards"]]
         self.assertEqual(ids[:50], original)
         self.assertEqual(len(set(ids)), 100)
@@ -253,6 +335,7 @@ class PipelineTests(TempLibrary):
         self.assertEqual(len(self.issue()["cards"]), 15)
 
     def test_failed_write_does_not_mark_checked_items_as_rejected(self):
+        self.save(write_one_by_one=True)
         written_batches = []
         def small(prompt, schema, **kw):
             data = json.loads(prompt.splitlines()[-1])
@@ -285,6 +368,7 @@ class PipelineTests(TempLibrary):
         self.assertEqual(self.issue()["cards"][:len(earlier)], earlier)
 
     def test_unverified_batch_is_skipped_without_losing_valid_candidates(self):
+        self.save(write_one_by_one=True)
         rejected = []
         def first_bad(prompt, schema, **kwargs):
             result, usage = model(prompt, schema)
@@ -302,6 +386,7 @@ class PipelineTests(TempLibrary):
             self.assertNotIn(card["event_ids"][0], rejected)
 
     def test_interrupted_verification_keeps_next_batch_without_reselection(self):
+        self.save(write_one_by_one=True)
         calls = []
         def interrupt(row, folder, **options):
             calls.append(row["event_id"])
@@ -549,7 +634,7 @@ class PipelineTests(TempLibrary):
         self.assertLessEqual(len(self.fetcher.call_args.kwargs["queries"]), 3)
 
     def test_two_valid_alternates_published_individually_without_reselection(self):
-        self.save(initial_limit=2)
+        self.save(initial_limit=2, write_one_by_one=True)
 
         def select(prompt, schema, **options):
             result, usage = model(prompt, schema)

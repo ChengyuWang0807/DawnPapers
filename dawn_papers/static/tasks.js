@@ -78,7 +78,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     update.hidden = !state || !daily || (paused() && !hasDraft());
     update.textContent = hasDraft() ? "阅读今日预备稿" :
       current ? "检查更新" : state?.revision ? "检查今日更新" : "生成今日日报";
-    update.title = state ? state.today + (state.prepared ? " · 已预备 " + state.prepared + " 条" : "") : "";
+    update.title = state ? "日报内容 · " + state.today + (state.prepared ? " · 已预备 " + state.prepared + " 条" : "") : "";
     const needsTopic = paused() && !state?.revision && !hasDraft();
     create.hidden = !state || daily !== null || needsTopic;
     create.textContent = state?.revision || hasDraft() ? "读取今日日报" : "生成今日日报";
@@ -139,7 +139,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
       const tokens = [];
       if (Number.isSafeInteger(input) && input >= 0) tokens.push("输入 " + input.toLocaleString("zh-CN"));
       if (Number.isSafeInteger(output) && output >= 0) tokens.push("输出 " + output.toLocaleString("zh-CN"));
-      if (tokens.length) {
+      const calls = job.usage?.write_calls;
+      const writes = Number.isSafeInteger(calls) && calls > 0
+        ? "写卡请求 " + calls + " 次（不含筛选）\n" : "";
+      if (tokens.length || writes) {
         const info = document.createElement("details"), label = document.createElement("summary");
         label.textContent = "模型用量";
         const elapsed = Math.floor((Date.parse(job.updated_at) - Date.parse(job.started_at)) / 1000);
@@ -147,7 +150,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
           ? "共 " + job.attempt + " 次尝试，含等待 " + Math.floor(elapsed / 60) + " 分 " + elapsed % 60 + " 秒。\n" : "";
         info.open = usageOpen;
         info.ontoggle = () => { if (info.isConnected) usageOpen = info.open; };
-        info.append(label, total + tokens.join(" · ") + " tokens\n只计已返回的用量，实际消耗以账号为准。");
+        const totals = tokens.length ? tokens.join(" · ") + " tokens\n" : "";
+        info.append(label, total + writes + totals + "只计已返回的用量，实际消耗以账号为准。");
         $("task-info").append(info);
       }
     }

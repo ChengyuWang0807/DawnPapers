@@ -1,6 +1,6 @@
 [project]
 name = "dawn-papers"
-version = "1.0.2"
+version = "1.0.3"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "fastapi>=0.168.5",

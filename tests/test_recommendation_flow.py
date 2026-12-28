@@ -29,7 +29,7 @@ class RecommendationFlowTests(TempLibrary):
         self.assertEqual((job["status"], job["saved"]), ("done", 1))
         self.assertEqual([c.kwargs["queries"] for c in self.fetch.call_args_list], [[], ["Agent"]])
         self.assertEqual([len(p["candidates"]) for p in self.prompts()], [0, 1, 1])
-        self.assertEqual(job["usage"], {"input_tokens": 75, "output_tokens": 15})
+        self.assertEqual(job["usage"], {"input_tokens": 75, "output_tokens": 15, "write_calls": 1})
 
     def test_previous_issue_not_selected_and_only_interest_reaches_model(self):
         self.fetch.return_value = (batch(1), [report()])

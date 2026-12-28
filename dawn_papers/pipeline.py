@@ -8,13 +8,13 @@ from . import ai, artifacts, collect, evidence, publication, reading
 from .jobs import Stopped
 from .service import SetupError
 
-DRAFT_BATCH_SIZE = 3
-
 
 def _record(task, result):
     if result.get("warning"):
         task.warning(result["warning"])
     usage = dict(task.job["usage"])
+    if result.get("write_requested"):
+        usage["write_calls"] = usage.get("write_calls", 0) + 1
     for key, value in (result.get("usage") or {}).items():
         if type(value) is int and value >= 0 and str(key).endswith("tokens"):
             usage[key] = usage.get(key, 0) + value
@@ -139,7 +139,6 @@ class Editor:
                 self.pool = [row for row in self.pool if row["material"] == "paper"]
             self.cursors = snap["cursors"]
             self.original = snap["issue"]
-            self.settings = lib.settings
             self.context = dict(day=self.day, directions=lib.settings["directions"],
                                 research_preference=lib.settings["research_preference"],
                                 feedback=snap["feedback"], topic=terms[0], topic_aliases=terms[1:],
@@ -227,6 +226,9 @@ class Editor:
                         for queued in task.job.get("resume_items", []):
                             if queued[0] == row["event_id"]:
                                 queued[0] = item["event_id"]
+                        order = task.job.get("resume_order", [])
+                        if row["event_id"] in order:
+                            order[order.index(row["event_id"])] = item["event_id"]
                     if item["event_id"] in self.used or _older(item, self.previous_times):
                         return None
                     if item["kind"] == "regular":
@@ -285,7 +287,8 @@ class Editor:
         with task.transaction(write=True) as (db, directory, _):
             publication.remember(db, self.day, cached, [])
             result = publication.publish(db, directory, self.day, entries, task.job["coverage"],
-                                         append=self.append, draft=self.draft, limit=task.remaining)
+                                         append=self.append, draft=self.draft, limit=task.remaining,
+                                         order=task.job.get("resume_order"))
             if not result["changed"]:
                 return
             task.job["saved"] += result["saved"]
@@ -323,9 +326,21 @@ class Editor:
         except SetupError:
             task.warning("正文已保存，离线副本未完成，请从资料库重新导出。")
 
-    def compose(self, items):
+    def compose(self, items, *, resume=False):
         task = self.task
         pending = list(items)
+        # 一轮精排里，同一原始出处合写一次。来源按首个入选位置处理，组内沿用精排顺序。
+        # 单条模式只影响正式刊。未公开的预备稿无需为提前展示多次调用模型。
+        by_source = not task.job["write_one_by_one"]
+        order = task.job.get("resume_order", [])
+        if by_source:
+            groups = {}
+            for item in pending:
+                groups.setdefault(item["source_id"], []).append(item)
+            if not resume and (len(groups) > 1 or order):
+                # 只留本轮事件编号，补入后续来源时恢复精排交错顺序。重试沿用同一份次序。
+                task.update(resume_order=[i["event_id"] for i in pending] if len(groups) > 1 else [])
+            pending = [item for group in groups.values() for item in group]
 
         def remaining_ids(rows):
             return [[i["event_id"], i["direction"]] for i in rows]
@@ -333,11 +348,8 @@ class Editor:
         while pending:
             batch = []
             need = task.remaining
-            # 正式日报逐条核验、写卡和提交，不等下一条。未公开的前夜稿仍合批写作。
-            size = 1
-            if self.draft:
-                size = 2 if task.job["attempt"] > 1 else DRAFT_BATCH_SIZE
-            while pending and len(batch) < size:
+            source = pending[0]["source_id"]
+            while pending and pending[0]["source_id"] == source and (by_source or not batch):
                 item = pending.pop(0)
                 if item["kind"] == "brief":
                     updating = self.previous.get(item["work_id"]) in self.brief_ids
@@ -350,9 +362,9 @@ class Editor:
                     batch.append(item)
                     need -= 1
             if not batch:
-                if task.job.get("resume_items"):
-                    task.update(resume_items=[])
-                break
+                # 某来源的普通卡已满时，后面的来源仍可能有符合条件的产品短讯。
+                task.update(resume_items=remaining_ids(pending))
+                continue
             checked = []
             new_checks = sum(not artifacts.reusable(self.directory, i) for i in batch)
             task.update(stage="核验原文", message="", resume_items=remaining_ids(batch + pending),
@@ -366,7 +378,7 @@ class Editor:
                 task.update(resume_items=remaining_ids(pending))
                 continue
             # 只记录待写的编号与方向。正文、偏好和模型输入不复制到进度里。
-            task.update(stage="根据原文写卡", message="", resume_items=remaining_ids(checked + pending))
+            task.update(stage=f"{source} · 根据原文写卡", message="", resume_items=remaining_ids(checked + pending))
             writing = dict(self.context, target=len(checked), retry=task.job["attempt"] > 1)
             results = ai.write_cards(checked, writing,
                                      progress=task.progress, cancelled=task.cancelled)
@@ -435,7 +447,8 @@ class Editor:
             # 重试会重新过滤已刊内容、失效附件及不符合当前偏好的条目。
             by_id = {i["event_id"]: i for i in self.candidates()}
             task.update(stage="继续上次已选的内容", message="")
-            self.compose([dict(by_id[key], direction=direction) for key, direction in pending if key in by_id])
+            self.compose([dict(by_id[key], direction=direction) for key, direction in pending if key in by_id],
+                         resume=True)
             self.read()
             if not self.model_failed and self._fulfilled():
                 return "done", "已继续完成上次选中的内容。"

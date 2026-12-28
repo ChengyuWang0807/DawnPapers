@@ -110,12 +110,15 @@
             <p id="privacy">出刊和追加时，偏好摘要与近期兴趣反馈会交给 Codex 筛选。请勿填写私密信息。清空后保存即可移除偏好，收藏和历史反馈会保留。</p>
           </section>
           <details id="advanced">
-            <summary>高级设置 <small>推荐数量</small></summary>
+            <summary>高级设置 <small>推荐数量和生成方式</small></summary>
             <div class="schedule">
               <label>首批展示数量<input id="initial_limit" type="number" min="1" max="50" required aria-describedby="quantity-hint">条</label>
               <label>每次追加数量<input id="append_count" type="number" min="1" max="50" required aria-describedby="quantity-hint">条</label>
             </div>
             <p id="quantity-hint">两项均可设为 1～50 条。普通卡片每期总数不限，可分次追加。</p>
+            <label class="write-mode"><input id="write_one_by_one" type="checkbox"
+              aria-describedby="write-hint">逐条生成</label>
+            <p id="write-hint">默认按信息源合并生成，完成一组就显示一组。开启后，日报和追加内容按卡片生成，每张新写的卡片调用一次 Codex。首条可能更早显示，通常会消耗更多额度和网络流量。下次任务生效。</p>
           </details>
         </fieldset>
         <footer>
@@ -125,6 +128,20 @@
         </footer>
       </fieldset>
     </form>
+    <details id="program-updates" hidden>
+      <summary>程序更新 <small id="installed-version"></small></summary>
+      <div class="version-row">
+        <label><input type="checkbox" id="automatic-check"> 自动检查新版本</label>
+        <button type="button" id="version-check">立即检查</button>
+      </div>
+      <p id="version-result" role="status" aria-live="polite"></p>
+      <p id="version-time"></p>
+      <div class="version-row">
+        <a id="version-download" hidden target="_blank" rel="noopener noreferrer">下载 Windows 安装包</a>
+        <a id="version-notes" target="_blank" rel="noopener noreferrer">查看发布页</a>
+      </div>
+      <p>开关立即保存，适用于本机所有资料库。开启后，打开朝闻道时每天检查一次 GitHub 正式版，不调用 Codex，也不会自动安装。</p>
+    </details>
   </main>
   </div>
   <main id="paper" hidden>
@@ -141,7 +158,7 @@
         </div>
         <div class="edition-row">
           <span id="edition"></span>
-          <button id="check-update" hidden>检查更新</button>
+          <button id="check-update" title="检查当天的日报内容" hidden>检查更新</button>
         </div>
       </div>
       <h1><img src="/static/masthead.png" alt="朝闻道日报 · Dawn Papers"></h1>
@@ -159,6 +176,7 @@
         </button>
       </div>
     </div>
+    <a id="new-version" href="/?settings=1#program-updates" hidden></a>
     <div id="reader-notice" role="status" tabindex="-1" hidden></div>
     <section id="library" aria-label="资料库" hidden></section>
     <div id="daily-view">

@@ -301,7 +301,8 @@ def run(prompt, schema, *, cancelled, timeout=180):
         final = None
         if path.is_file() and not path.is_symlink():
             info = path.stat()
-            if info.st_nlink == 1 and 0 < info.st_size <= 256_000:
+            # 同一来源最多可合写 50 条，结构化正文和证据注释共用事件流的大小限制。
+            if info.st_nlink == 1 and 0 < info.st_size <= _MAX_OUTPUT_BYTES:
                 final = path.read_bytes()
         usage = _usage(output, final=final)
         if not final:

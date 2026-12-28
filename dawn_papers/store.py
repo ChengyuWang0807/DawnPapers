@@ -81,6 +81,11 @@ def _read(db, identity=()):
     if not all(isinstance(item, str) and item for item in rows[0]):
         raise ValueError("库信息格式错误。")
     settings, revisions = json.loads(settings), json.loads(revisions)
+    # 已发布的 1.0.2 及更早资料库没有写作方式。读取不改库，用户保存时再持久化。
+    if (isinstance(settings, dict) and isinstance(revisions, dict) and
+            settings.keys() == revisions.keys() == DEFAULTS.keys() - {"write_one_by_one"}):
+        settings["write_one_by_one"] = DEFAULTS["write_one_by_one"]
+        revisions["write_one_by_one"] = 1
     if isinstance(settings, dict) and isinstance(settings.get("research_preference"), str):
         settings["research_preference"].encode("utf-8")
     if (not valid_settings(settings) or not isinstance(revisions, dict)

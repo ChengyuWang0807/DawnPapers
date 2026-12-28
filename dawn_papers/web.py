@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import catalog, feedback, jobs, reading, store, timing
+from . import catalog, feedback, jobs, reading, store, timing, updates
 from .service import SetupError, SetupService, STORAGE_ERRORS
 
 
@@ -115,6 +115,7 @@ def create_app(config_dir=None, picker=None, opener=None):
         config_dir = Path(os.environ["LOCALAPPDATA"]) / "DawnPapers"
     service = SetupService(config_dir, choose_directory if picker is None else picker, opener, official=official)
     tasks = jobs.Jobs(service)
+    versions = updates.installed(config_dir) if official else None
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
     app.state.jobs = tasks
@@ -136,7 +137,18 @@ def create_app(config_dir=None, picker=None, opener=None):
 
     @app.get("/bootstrap")
     def bootstrap():
-        return JSONResponse(tasks.bootstrap(), headers={"X-Session-Token": service.token})
+        result = tasks.bootstrap()
+        if versions:
+            result["updates"] = versions.view()
+        return JSONResponse(result, headers={"X-Session-Token": service.token})
+
+    @app.post("/updates")
+    async def check_program(request: Request):
+        if not versions:
+            raise SetupError("not_found", "仅正式安装包提供版本检查。")
+        if request.query_params:
+            raise SetupError("invalid_input")
+        return await run_in_threadpool(versions.apply, await _body(request))
 
     @app.get("/schedule")
     def schedule(request: Request):

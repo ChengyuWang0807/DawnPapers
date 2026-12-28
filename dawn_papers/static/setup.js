@@ -1,11 +1,13 @@
 import { openReader } from "./reader.js";
 import { timeLabel } from "./tasks.js";
 import { scheduleEditor } from "./schedule.js";
+import { programUpdates } from "./updates.js";
 
 const byId = id => document.getElementById(id);
 const names = {
   directions: "研究方向", research_preference: "我的研究偏好",
   initial_limit: "首批展示数量", append_count: "每次追加数量",
+  write_one_by_one: "逐条生成",
   advanced: "自动生成时间", auto_run: "每天自动生成日报", reading_time: "阅读时间", notify: "完成后通知我",
 };
 const topics = ["模型架构", "模型训练", "模型推理", "AI Infra", "Agent", "上下文工程", "多模态", "具身智能", "AI 产品"];
@@ -22,6 +24,7 @@ const boxes = topics.map(topic => {
 let state, token, pick, draft, pending;
 let busy = false;
 const plan = scheduleEditor(request, run, timeLabel, update);
+let versions;
 
 function notice(text = "", kind = "") {
   const area = byId("notice");
@@ -40,7 +43,7 @@ async function request(path, method = "GET", data) {
   // 系统选择器和整库离线保存的耗时无法按普通读取估计。
   if (!["/setup/pick", "/exports"].includes(path)) {
     // 系统计划可能需要多次回查和回退。等待服务返回已确认的状态。
-    options.signal = AbortSignal.timeout(path.startsWith("/schedule") ? 90000 : 15000);
+    options.signal = AbortSignal.timeout(path.startsWith("/schedule") || path === "/updates" ? 90000 : 15000);
   }
   const response = await fetch(path, options);
   if (response.status === 204 && ["/setup/pick", "/setup/open"].includes(path)) return null;
@@ -65,7 +68,7 @@ const values = () => pick?.settings ?? (ready() ? state.settings : state.default
 
 function fill(settings) {
   for (const box of boxes) box.checked = settings.directions.includes(box.value);
-  for (const key of ["auto_run", "notify"]) byId(key).checked = settings[key];
+  for (const key of ["auto_run", "notify", "write_one_by_one"]) byId(key).checked = settings[key];
   for (const key of ["reading_time", "research_preference", "initial_limit", "append_count"]) {
     byId(key).value = settings[key];
   }
@@ -82,6 +85,7 @@ function read() {
     research_preference: byId("research_preference").value,
     initial_limit: readCount("initial_limit"),
     append_count: readCount("append_count"),
+    write_one_by_one: byId("write_one_by_one").checked,
     auto_run: byId("auto_run").checked,
     reading_time: byId("reading_time").value,
     notify: byId("notify").checked,
@@ -207,6 +211,8 @@ function failClosed(message, forbidden = false) {
 async function reload(message, kind, startup = false) {
   try {
     const result = await request("/bootstrap");
+    if (result.updates) versions ??= programUpdates(request, result.updates);
+    if (result.state === "ready") versions?.start();
     if (startup && result.state === "ready" && new URLSearchParams(location.search).get("settings") !== "1") {
       byId("settings-page").hidden = true;
       await openReader(result.issue_days ?? [], topics, request, result.library_epoch, result.settings, result.prepared_day, result.display_path);
@@ -364,6 +370,7 @@ async function save() {
       result.settings.directions.length ? "可以生成第一期了。" : "研究方向已全部关闭，可在日报中指定主题。") :
       pick ? "已保存并切换资料库。" : "设置已保存。";
     render(result, message, "success");
+    versions?.start();
     if (first) byId("back-to-paper").textContent = "前往日报 →";
     pending = draft = null;
     showDraft();

@@ -1,4 +1,4 @@
-"""本地粗排、模型精排与逐条证据写卡。检索、计数入库和持久化由主流程负责。"""
+"""本地粗排、模型精排与按证据写卡。检索、计数入库和持久化由主流程负责。"""
 
 import json
 import subprocess
@@ -41,7 +41,12 @@ def _call(runner, task, schema, data, cancelled):
     if cancelled():
         raise ai_cli.Cancelled
     prompt = _BASE + "\n" + task + "\n" + json.dumps(data, ensure_ascii=False, allow_nan=False)
-    result, usage = (runner or ai_cli.run)(prompt, schema, cancelled=cancelled)
+    if runner is not None:
+        result, usage = runner(prompt, schema, cancelled=cancelled)
+    else:
+        # 同源长稿共用一次 CLI。按需放宽大批输出的等待时间，仍可随时停止。
+        count = len(data["candidates"]) if schema is check.WRITE else 1
+        result, usage = ai_cli.run(prompt, schema, cancelled=cancelled, timeout=180 + max(0, count - 3) * 30)
     if cancelled():
         raise ai_cli.Cancelled
     check.require(isinstance(result, dict))
@@ -281,6 +286,7 @@ def write_cards(candidates, context, *, progress, cancelled, runner=None) -> dic
                                 "遇到复杂单位或缺少明确对照时，改为有证据的定性描述。")
             enabled = DIRECTIONS if (context.get("topic") or "").strip() else context.get("directions", DIRECTIONS)
             instruction += "\n可选方向为" + "、".join(d for d in DIRECTIONS if d in enabled) + "。"
+            result["write_requested"] = True
             raw, result["usage"] = _call(runner, instruction, check.WRITE,
                                          {"candidates": pending}, cancelled)
             check.require(set(raw) == {"cards"} and isinstance(raw["cards"], list))
