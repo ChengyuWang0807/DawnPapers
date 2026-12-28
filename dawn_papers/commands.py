@@ -12,11 +12,11 @@ def _number(text):
     import argparse
     try:
         number = int(text)
-        if 1 <= number <= 15:
+        if 1 <= number <= store.MAX_BATCH_COUNT:
             return number
     except ValueError:
         pass
-    raise argparse.ArgumentTypeError("请填写 1 到 15 的整数。")
+    raise argparse.ArgumentTypeError(f"请填写 1 到 {store.MAX_BATCH_COUNT} 的整数。")
 
 
 def register(commands):
@@ -45,7 +45,8 @@ def register(commands):
             p.add_argument("topic")
         else:
             p.add_argument("--topic", help="本次临时主题，可以跨方向")
-        p.add_argument("--count", type=_number, default=5 if name == "lookup" else None)
+        p.add_argument("--count", type=_number, default=5 if name == "lookup" else None,
+                       help=f"本次目标条数，1～{store.MAX_BATCH_COUNT}")
     recovery = commands.add_parser("verify-copy", allow_abbrev=False,
                                    help="仅诊断当前正式库的异常退出，校验独立副本，原库无改动")
     recovery.add_argument("output_parent", type=Path, help="已存在的库外输出目录")

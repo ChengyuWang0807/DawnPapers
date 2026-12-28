@@ -681,7 +681,8 @@ class BackendTests(unittest.TestCase):
     def test_untrusted_inputs_are_atomic(self):
         request = self.creation()
         for values in ({"notify": 1}, {"append_count": True}, {"auto_run": None},
-                       {"initial_limit": 0}, {"research_preference": []}, {"reading_time": "24:00"},
+                       {"initial_limit": 0}, {"initial_limit": 51}, {"append_count": 51},
+                       {"research_preference": []}, {"reading_time": "24:00"},
                        {"directions": ["Agent", "Agent"]}, {"directions": ["unknown"]},
                        {"directions": [{}]}, {"path": "xyz"}):
             with self.subTest(values=values):

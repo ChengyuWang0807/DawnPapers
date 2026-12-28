@@ -112,10 +112,10 @@
           <details id="advanced">
             <summary>高级设置 <small>推荐数量</small></summary>
             <div class="schedule">
-              <label>首批展示数量<input id="initial_limit" type="number" min="1" max="15" required aria-describedby="quantity-hint">条</label>
-              <label>每次追加数量<input id="append_count" type="number" min="1" max="15" required aria-describedby="quantity-hint">条</label>
+              <label>首批展示数量<input id="initial_limit" type="number" min="1" max="50" required aria-describedby="quantity-hint">条</label>
+              <label>每次追加数量<input id="append_count" type="number" min="1" max="50" required aria-describedby="quantity-hint">条</label>
             </div>
-            <p id="quantity-hint">两项均可设为 1～15 条。普通卡片每期总数不限，可分次追加。</p>
+            <p id="quantity-hint">两项均可设为 1～50 条。普通卡片每期总数不限，可分次追加。</p>
           </details>
         </fieldset>
         <footer>
@@ -177,11 +177,11 @@
         <details id="append-options">
           <summary>指定本次数量或主题</summary>
           <div class="append-fields">
-            <label>本次条数<input id="once-count" inputmode="numeric" pattern="([1-9]|1[0-5])" title="请输入 1 到 15 的整数"></label>
+            <label>本次条数<input id="once-count" inputmode="numeric" pattern="[1-9]|[1-4][0-9]|50" title="请输入 1 到 50 的整数"></label>
             <label>临时主题<input id="once-topic" type="text" maxlength="80" aria-describedby="topic-hint" placeholder="例如，长上下文推理"></label>
           </div>
           <p id="topic-hint">仅填可公开搜索的技术关键词，最多 80 字。请勿填写账号、网址或私密信息。<br>
-            选填 1～15 条。临时主题可跨关闭方向，不改变偏好。收起即恢复默认。<br>输入「Codex 额度重置」「反重力重置」只查相关公告。单写「GPT 重置」会同时查 ChatGPT 和 Codex。每期最多 3 条短讯。</p>
+            选填 1～50 条。临时主题可跨关闭方向，不改变偏好。收起即恢复默认。<br>输入「Codex 额度重置」「反重力重置」只查相关公告。单写「GPT 重置」会同时查 ChatGPT 和 Codex。每期最多 3 条短讯。</p>
         </details>
         <button id="append" class="primary" hidden></button>
       </form>

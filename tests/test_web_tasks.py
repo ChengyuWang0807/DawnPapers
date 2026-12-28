@@ -64,7 +64,7 @@ class WebTaskTests(unittest.TestCase):
         self.assertFalse({"runner", "epoch", "topic", "settings_version"} & published.keys())
         more = self.payload("more", "append")
         self.send("/tasks", more, 403, "forbidden", Origin="https://example.org")
-        for bad in (True, None, 0, 16, 1.5, "5"):
+        for bad in (True, None, 0, 51, 1.5, "5"):
             self.send("/tasks", dict(more, count=bad), 422, "invalid_input")
         self.send("/tasks", dict(more, topic="我的私人资料"), 422, "invalid_input")
         newer = self.wait(self.send("/tasks", more))
@@ -80,6 +80,15 @@ class WebTaskTests(unittest.TestCase):
         self.send("/tasks", self.payload("stale", "append") | {"revision": 1}, 409)
         self.send("/tasks", more | {"count": 2}, 409)
         self.assertEqual(self.send("/tasks", more)["job_id"], newer["job_id"])
+
+    def test_once_fifty_keeps_default_and_does_not_pad(self):
+        self.wait(self.send("/tasks", self.payload("first")))
+        self.fetch.return_value = ([], [report("empty")])
+        one = self.payload("once", "append", count=50)
+        result = self.wait(self.send("/tasks", one))
+        self.assertEqual((result["target"], result["saved"]), (50, 10))
+        self.assertEqual(len(self.get("/issues/" + self.day)["cards"]), 20)
+        self.assertEqual(self.read()["settings"]["append_count"], 5)
 
     def test_cancel_while_fetching_and_retry_original(self):
         entered, release = Event(), Event()

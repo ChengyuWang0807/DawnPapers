@@ -17,6 +17,7 @@ from uuid import uuid4
 APP_ID = 0x44505753  # DPWS
 SCHEMA_VERSION = 1
 DATABASE = "dawn.sqlite3"
+MAX_BATCH_COUNT = 50
 DEFAULTS = json.loads(Path(__file__).with_name("defaults.json").read_text(encoding="utf-8"))
 
 
@@ -39,7 +40,7 @@ def valid_settings(values, *, partial=False):
         if key == "directions":
             if any(d not in DEFAULTS[key] for d in value) or len(set(value)) != len(value):
                 return False
-        elif key in ("initial_limit", "append_count") and not 1 <= value <= 15:
+        elif key in ("initial_limit", "append_count") and not 1 <= value <= MAX_BATCH_COUNT:
             return False
         elif key == "reading_time" and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
             return False

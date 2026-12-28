@@ -333,19 +333,24 @@ class FrontendTests(unittest.TestCase):
             assert(advanced.contains($(key)) && $(key).getClientRects().length, "数量在高级设置中");
             input(key, "5.00000000000000001");
             assert(!$(key).checkValidity(), "单次设置禁止舍入小数");
-            input(key, "15");
-            assert($(key).checkValidity(), "单次允许 15 条");
+            for (const n of [1, 15, 16, 49, 50]) {
+              input(key, String(n));
+              assert($(key).checkValidity(), "单次允许 " + n + " 条");
+            }
+            input(key, "51");
+            assert(!$(key).checkValidity(), "不得超过 50 条");
+            input(key, "50");
           }
           assert(document.documentElement.scrollWidth <= innerWidth, "高级设置在窄屏不溢出");
-          input("append_count", "16");
+          input("append_count", "51");
           advanced.open = false;
           const before = calls.length;
           await click("save");
           assert(advanced.open && calls.length === before, "数量非法时展开并阻止提交");
           input("append_count", "8");
-          await click("save", {...sample.ready, settings:{...sample.ready.settings, initial_limit:15, append_count:8}});
+          await click("save", {...sample.ready, settings:{...sample.ready.settings, initial_limit:50, append_count:8}});
           const counts = last().data.changes;
-          assert(counts.initial_limit === 15 && counts.append_count === 8 &&
+          assert(counts.initial_limit === 50 && counts.append_count === 8 &&
                  Object.keys(counts).length === 2, "仅提交两个单次数量");
         """, width=390)
 
@@ -388,7 +393,7 @@ class FrontendTests(unittest.TestCase):
           await click("refresh", sample.offline);
           assert($("setup").hidden && $("notice").textContent.includes(sample.offline.message), "失联");
           await click("refresh", sample.ready);
-          input("append_count", "16");
+          input("append_count", "51");
           assert(!$("setup").checkValidity(), "数量越界");
           input("append_count", "3");
           assert($("setup").checkValidity(), "数量有效");

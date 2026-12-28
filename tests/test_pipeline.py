@@ -101,6 +101,19 @@ class PipelineTests(TempLibrary):
         self.assertTrue(pipeline._eligible(dict(notice, phase="已发券"), self.clock))
         self.assertTrue(pipeline._eligible(dict(notice, event_at="2026-07-11T23:30:00+00:00"), self.clock))
 
+    def test_fifty_initial_and_fifty_more_in_one_issue(self):
+        self.save(initial_limit=50, append_count=50)
+        first = self.generate(batch(100))
+        self.assertEqual((first["target"], first["saved"], first["status"]), (50, 50, "done"))
+        original = [c["card_id"] for c in self.issue()["cards"]]
+        more = self.append()
+        self.assertEqual((more["target"], more["saved"], more["status"]), (50, 50, "done"))
+        ids = [c["card_id"] for c in self.issue()["cards"]]
+        self.assertEqual(ids[:50], original)
+        self.assertEqual(len(set(ids)), 100)
+        self.assertEqual(len(list(self.folder.rglob("summary.md"))), 100)
+        self.assertEqual(self.fetcher.call_count, 1)
+
     def test_no_regular_cap_append_twice_without_rescan(self):
         self.assertEqual(self.generate(batch(40))["saved"], 10)
         first_ids = [c["card_id"] for c in self.issue()["cards"]]

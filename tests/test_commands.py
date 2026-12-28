@@ -81,10 +81,16 @@ class CommandTests(CommandLibrary):
                      ("append", "--topic", "   ")):
             with self.subTest(args=args):
                 self.assertIn("error", self.command(*args, code=1))
-        for args in (("lookup", "Agent", "--count", "0"), ("append", "--count", "16"),
+        for args in (("lookup", "Agent", "--count", "0"), ("append", "--count", "51"),
                      ("preference", "--set", "x", "--clear"), ("preference", "--cl")):
             with self.subTest(args=args):
                 self.command(*args, code=2)
+        self.fetch.assert_not_called()
+
+    def test_append_fifty_passes_requested_count(self):
+        with patch.object(jobs.Jobs, "submit", return_value={"target": 50}) as submit:
+            self.command("append", "--count", "50")
+        self.assertEqual(submit.call_args.kwargs["batch"], 50)
         self.fetch.assert_not_called()
 
     def test_bad_append_cannot_release_an_existing_draft(self):

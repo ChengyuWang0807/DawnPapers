@@ -235,7 +235,7 @@ class Jobs:
                 _queries(topic)
             except ValueError as exc:
                 raise SetupError("invalid_input", "请用 80 字以内的公开技术主题词。不要包含网址或私人信息。") from exc
-        if batch is not None and (type(batch) is not int or not 1 <= batch <= 15):
+        if batch is not None and (type(batch) is not int or not 1 <= batch <= store.MAX_BATCH_COUNT):
             raise SetupError("invalid_input")
         if not draft and body["day"] == self.today():
             self.release(body["library_epoch"])

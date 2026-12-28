@@ -550,7 +550,7 @@ class TaskTests(unittest.TestCase):
         self.run_reader("""
           const options=$("append-options");
           options.open=true; await settle();
-          input("once-count","16"); input("once-topic","https://example.org");
+          input("once-count","51"); input("once-topic","https://example.org");
           options.open=false; await settle();
           assert($("append-form").checkValidity() && !$("once-count").value && !$("once-topic").value,
                  "收起后恢复默认，清除验证错误");
@@ -683,18 +683,22 @@ class TaskTests(unittest.TestCase):
           assert(!ready.settings.directions.length && !$("append").disabled && !$("append-options").open,
                  "方向全关仍能临时指定主题");
           $("append-options").open = true;
-          for (const value of ["0","16","1.00000000000000001","1e1","-1"]) {
+          for (const value of ["0","51","100","1.00000000000000001","1e1","-1"]) {
             input("once-count",value);
             $("append").click();
             assert(taskCalls.length===1 && !$("once-count").checkValidity(),"拒绝非法本次数量");
           }
-          input("once-count","15"); input("once-topic","  端侧推理  ");
-          assert($("append").innerText.includes("15"),"本次目标");
+          for (const n of [1, 10, 16, 49, 50]) {
+            input("once-count",String(n));
+            assert($("once-count").checkValidity(), "允许本次追加 " + n + " 条");
+          }
+          input("once-topic","  端侧推理  ");
+          assert($("append").innerText.includes("50"),"本次目标");
           taskReplies.push(done,{...state,revision:2,job:done});
           responses.push({...ready,settings:{...ready.settings,directions:["AI Infra"]}},updated);
           $("append").click(); await settle();
           const first = taskCalls[1].data;
-          assert(first.action==="append" && first.count===15 && first.topic==="端侧推理" &&
+          assert(first.action==="append" && first.count===50 && first.topic==="端侧推理" &&
              !$("append-options").open && !$("once-count").value && !$("once-topic").value,"单次参数清空");
           assert($("append").innerText.includes("7") && !calls.some(c=>c.method!=="GET"),"未修改偏好");
           $("append-options").open = true;

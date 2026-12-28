@@ -108,7 +108,8 @@ function update() {
     event.returnValue = true;
   } : null;
   for (const key of ["initial_limit", "append_count"]) {
-    byId(key).setCustomValidity(Number.isNaN(changed[key]) ? "请输入 1 至 15 的整数。" : "");
+    const field = byId(key);
+    field.setCustomValidity(Number.isNaN(changed[key]) ? `请输入 1 至 ${field.max} 的整数。` : "");
   }
   const count = boxes.filter(box => box.checked).length;
   byId("count").textContent = "已选 " + count + " / " + boxes.length;

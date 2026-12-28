@@ -6,6 +6,7 @@ import subprocess
 from . import ai_cli
 from . import ai_validation as check
 from .ai_rank import DIRECTIONS, _preferences, rank, recent
+from .store import MAX_BATCH_COUNT
 
 
 _BASE = """只做中文科技日报编辑。仅按给定格式返回 JSON，不调用任何工具，不访问文件或网络。
@@ -48,7 +49,7 @@ def _call(runner, task, schema, data, cancelled):
 
 
 def _target(context):
-    return max(0, min(15, context["target"]))
+    return max(0, min(MAX_BATCH_COUNT, context["target"]))
 
 
 def _for_model(item):
