@@ -118,6 +118,21 @@ class TaskTests(unittest.TestCase):
           taskReplies.push({...state,revision:0});
         """)
 
+    def test_resume_while_reading_receives_new_cards_without_displacing_the_opener(self):
+        self.run_reader("""
+          const opener = find("#stories .lead .open-story");
+          opener.click();
+          const other = {...job,published_revision:2,saved:1,first_new_card_id:"new"};
+          taskReplies.push({...state,job:other,revision:2});
+          responses.push(updated);
+          Object.defineProperty(document,"hidden",{value:false,configurable:true});
+          document.dispatchEvent(new Event("visibilitychange")); await settle();
+          assert($("stories").childElementCount===4 && opener.isConnected && $("detail").open &&
+                 !responses.length && !$("task-view").hidden, "切回页面时可接收新增但不打断阅读");
+          $("detail").close(); await settle();
+          assert(document.activeElement===opener && taskCalls.every(c=>c.method==="GET"), "只恢复位置，不自动生成");
+        ""","taskReplies.push({...state,job});")
+
     def test_external_task_respects_filter_and_preparation(self):
         self.run_reader("""
           $("sources").value="X"; $("sources").dispatchEvent(new Event("change"));

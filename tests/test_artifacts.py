@@ -10,7 +10,16 @@ from test_publication import entry
 
 class ArchiveTests(TempLibrary):
     def test_retry_rechecks_changed_files_without_replacing_old_paths(self):
-        self.manager.worker = None
+        # 先备齐三个缓存，独立验证两处文件损坏和一处正常复用，不依赖正式写卡的批量。
+        def prepare(task):
+            editor = pipeline.Editor(task)
+            editor.read()
+            editor.scan([])
+            for item in editor.pool:
+                self.assertIsNotNone(editor.verify(item))
+            return pipeline.generate(task)
+
+        self.manager.worker = prepare
         self.enterContext(patch.object(pipeline.collect, "fetch",
                                        return_value=(batch(3, material="paper"), [report()])))
         checked = self.enterContext(patch.object(pipeline.evidence, "verify", side_effect=verify))
@@ -23,6 +32,8 @@ class ArchiveTests(TempLibrary):
         runner = self.enterContext(patch.object(pipeline.ai.ai_cli, "run", side_effect=interrupted))
         failed = self.manager.submit(self.request(), batch=3, wait=True)
         self.assertEqual((failed["status"], failed["saved"]), ("failed", 0))
+        self.manager.worker = None
+        self.assertEqual(checked.call_count, 3)
         with store.open_library(self.folder) as (db, _):
             rows = publication.pool(db, self.day)
         self.assertEqual(len(rows), 3)

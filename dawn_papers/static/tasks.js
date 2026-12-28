@@ -259,10 +259,14 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     accept(result.job);
     if (state.notice) warn?.(state.notice);
     if (!previous && job?.status === "done") dismissed = true;
-    if (conflict || (!previous && state.revision > 0 && displayed() === null) ||
-        (previous && (previous.today !== state.today || previous.revision !== state.revision ||
-        previous.prepared !== state.prepared))) {
-      await sync(state.today, {passive:!conflict});
+    const daily = displayed();
+    const behind = daily === null ? state.revision > 0 :
+      daily?.day === state.today && daily.revision < state.revision;
+    if (conflict || behind || (previous && (previous.today !== state.today ||
+        previous.revision !== state.revision || previous.prepared !== state.prepared))) {
+      await sync(state.today, {passive:!conflict,
+        live:!conflict && !!job?.published_revision && previous?.today === state.today &&
+          previous.prepared === state.prepared && behind});
     }
   }
 
