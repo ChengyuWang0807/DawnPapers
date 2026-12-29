@@ -90,6 +90,25 @@ class WebTaskTests(unittest.TestCase):
         self.assertEqual(len(self.get("/issues/" + self.day)["cards"]), 20)
         self.assertEqual(self.read()["settings"]["append_count"], 5)
 
+    def test_statistics_follow_real_jobs_without_resubmitting(self):
+        request = self.payload("once")
+        result = self.wait(self.send("/tasks", request))
+        self.assertEqual(self.send("/tasks", request)["job_id"], result["job_id"])
+        more = self.wait(self.send("/tasks", self.payload("append", "append")))
+        stats = self.get("/statistics")
+        self.assertEqual(stats["today"], self.day)
+        self.assertEqual([(r["kind"], r["saved"]) for r in stats["rows"]], [("append", 5), ("initial", 10)])
+        for row, task in zip(stats["rows"], [more, result]):
+            self.assertEqual((row["status"], row["usage_state"], row["retries"]), ("done", "full", 0))
+            self.assertEqual(row["total_tokens"], 30 * row["calls"])
+            self.assertEqual(row["select_tokens"], 30 * (row["calls"] - row["write_calls"]))
+            self.assertEqual(row["write_tokens"], 30 * row["write_calls"])
+            self.assertGreater(row["write_calls"], 0)
+            self.assertEqual(row["total_tokens"], task["usage"]["total_tokens"])
+            self.assertTrue(all(type(v) is int and v >= 0 for v in row["stage_ms"].values()))
+        self.assertEqual(stats, self.get("/statistics"))
+        self.assertEqual(self.fetch.call_count, 1)
+
     def test_cancel_while_fetching_and_retry_original(self):
         entered, release = Event(), Event()
         self.addCleanup(release.set)

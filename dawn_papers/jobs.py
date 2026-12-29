@@ -7,14 +7,16 @@ import json
 import os
 from pathlib import Path
 from threading import Thread
-from time import monotonic
+from time import monotonic, monotonic_ns
 from uuid import uuid4
 
 from . import reading, store
 from .service import SetupError, STORAGE_ERRORS
 
 BEIJING = timezone(timedelta(hours=8))
-_PRIVATE = {"epoch", "runner", "topic", "settings_version", "automatic_key", "resume_items", "resume_order"}
+_PRIVATE = {"epoch", "runner", "topic", "settings_version", "automatic_key", "resume_items", "resume_order",
+            "kind", "stage_ms", "finished_at", "incomplete"}
+_TIMED_STAGES = ("collect", "select", "verify", "write")
 _FAILURE_STAGES = ("library", "collect", "select", "verify", "write", "save", "export", "interrupted")
 STOPPED = {"done", "cancelled", "failed"}
 
@@ -51,6 +53,11 @@ def _check_failure_stage(job):
 def _save(db, job, clock):
     _check_failure_stage(job)
     job["updated_at"] = clock().isoformat(timespec="seconds")
+    if job["status"] in STOPPED:
+        # 中断恢复时无法确定实际结束时刻，保留显式的未知值。
+        job.setdefault("finished_at", job["updated_at"])
+    else:
+        job.pop("finished_at", None)
     db.execute("INSERT INTO jobs(id,day,body) VALUES(?,?,?) "
                "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                (job["job_id"], job["day"], _json(job)))
@@ -94,14 +101,15 @@ def _recover(job, directory, epoch):
     if not job or job["status"] != "running":
         return False
     if job["epoch"] != epoch:
-        job.update(status="cancelled", stage="已停止", reason="资料库已切换，已保存的内容仍可阅读。")
+        job.update(status="cancelled", stage="已停止", incomplete=True, finished_at=None,
+                   reason="资料库已切换，已保存的内容仍可阅读。")
         return True
     handle = _lease(directory)
     if handle is False:
         return False
     if handle is not None:
         handle.close()
-    job.update(status="failed", stage="任务中断", failure_stage="interrupted",
+    job.update(status="failed", stage="任务中断", failure_stage="interrupted", incomplete=True, finished_at=None,
                reason="上次进程已退出，可重试补齐未完成的部分。")
     return True
 
@@ -284,6 +292,8 @@ class Jobs:
                         raise SetupError("not_found")
                     if op == "cancel":
                         if job["status"] in ("running", "retry_wait"):
+                            if job["status"] == "running":
+                                job["incomplete"] = True
                             job.pop("next_retry_at", None)
                             job.update(status="cancelled", stage="已停止", reason="已保留本次保存的内容。")
                             _save(db, job, self.clock)
@@ -295,6 +305,11 @@ class Jobs:
                             raise SetupError("operation_conflict", "该任务已完成。")
                         start = job["status"] != "running"
                         if start:
+                            if "retries" in job:
+                                job["retries"] += 1
+                            else:
+                                # 旧任务的 attempt 可能继承其他记录，不据此回填本行重试次数。
+                                job["incomplete"] = True
                             if job.get("settings_version") != lib.field_revisions:
                                 job.pop("resume_items", None)
                                 job.pop("resume_order", None)
@@ -356,6 +371,7 @@ class Jobs:
             raise SetupError("operation_conflict", "日报已有更新，请刷新后重试。")
         extra = {}
         if action == "append":
+            kind = "append"
             if not revision and not topic:
                 raise SetupError("operation_conflict", "请先生成今日日报。")
             target = batch or lib.settings["append_count"]
@@ -363,16 +379,20 @@ class Jobs:
                 from . import collect, lookup
                 terms, paper_only = lookup._queries(topic)
                 if not paper_only and collect.reset_scope(terms[0]):
+                    kind = "brief"
                     extra["brief_target"], target = min(3, target), 0
         else:
+            kind = "draft" if draft else ("update" if revision else "initial")
             count = publication.draft_count(db, day) if draft else snap["initial_saved"]
             target = max(0, (batch or lib.settings["initial_limit"]) - count)
         return dict(job_id="j-" + uuid4().hex, action=action, day=day, epoch=body["library_epoch"],
+                    kind=kind, retries=0, stage_ms=dict.fromkeys(_TIMED_STAGES, 0),
                     reason="", saved=0, target=target, briefs=0, pdf_count=0, found=0, checked=0,
                     total=0, first_new_card_id=None, warnings=[], coverage=[], attempt=1,
                     started_at=self.clock().isoformat(timespec="seconds"), topic=topic,
                     automatic=bool(automatic_key), automatic_key=automatic_key, draft=draft,
-                    message="", usage={}, **extra)
+                    message="", usage=dict(calls=0, write_calls=0, missing_calls=0, total_tokens=0,
+                                           select_tokens=0, write_tokens=0), **extra)
 
     def _eligible(self, job, lib):
         when = self.clock().date() + timedelta(days=int(job["draft"]))
@@ -403,6 +423,19 @@ class Task:
         self.last_poll = -1.0
         self._cancelled = False
         self.failure_stage = None
+        # 事务会重新读取 self.job。计时独立累计，沿用现有写入时机保存绝对值。
+        stages = job.get("stage_ms")
+        self._stage_ns = {k: v * 1_000_000 for k, v in (stages if isinstance(stages, dict) else {}).items()
+                          if k in _TIMED_STAGES and type(v) is int and v >= 0}
+
+    @contextmanager
+    def measure(self, stage):
+        start = monotonic_ns()
+        try:
+            yield
+        finally:
+            if stage in self._stage_ns:
+                self._stage_ns[stage] += monotonic_ns() - start
 
     @property
     def remaining(self):
@@ -424,6 +457,8 @@ class Task:
             self.job = job
             yield db, directory, lib
             if write:
+                if self._stage_ns:
+                    self.job["stage_ms"] = {k: v // 1_000_000 for k, v in self._stage_ns.items()}
                 _save(db, self.job, self.clock)
 
     def cancelled(self):
@@ -451,6 +486,8 @@ class Task:
     def finish(self, status, reason):
         try:
             with self.transaction(write=True, finish=True) as (db, _, lib):
+                if status == "cancelled":
+                    self.job["incomplete"] = True
                 if status == "failed":
                     self.job["failure_stage"] = self.failure_stage
                 if status == "failed" and self.job["automatic"]:

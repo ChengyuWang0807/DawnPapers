@@ -506,6 +506,24 @@ class TaskTests(unittest.TestCase):
             usage:{input_tokens:4123,output_tokens:245,cached_input_tokens:3998,write_calls:2}}});
         """)
 
+    def test_usage_handles_total_only_missing_and_inherited_attempts(self):
+        self.run_reader("""
+          $("task-recent").click();
+          const info = find("#task-info details").textContent;
+          assert(info.includes("调用 3 次，其中 1 次用量不完整") && info.includes("已记录合计 150 Token") &&
+            !info.includes("次尝试"),"仅总额也计入，不重复计算跨行重试");
+        """, """
+          taskReplies.push({...state,job:{...done,attempt:2,retries:0,automatic:true,
+            usage:{calls:3,missing_calls:1,input_tokens:100,output_tokens:20,total_tokens:150,write_calls:2}}});
+        """)
+        self.run_reader("""
+          $("task-recent").click();
+          const info = find("#task-info details").textContent;
+          assert(info.includes("1 次用量不完整") && !info.includes("合计 0"),"缺失不作零");
+        """, """
+          taskReplies.push({...state,job:{...done,usage:{calls:1,missing_calls:1,total_tokens:0}}});
+        """)
+
     def test_previous_success_stays_in_footer_and_library_is_clear(self):
         self.run_reader("""
           const panel = $("task"), recent = $("task-recent");

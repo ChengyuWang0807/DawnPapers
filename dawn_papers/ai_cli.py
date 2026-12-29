@@ -272,8 +272,10 @@ def _communicate(process, data, cancelled, timeout):
         return result.result()[0]
 
 
-def run(prompt, schema, *, cancelled, timeout=180):
-    """可替换的 runner，返回 (模型 JSON 对象, 用量字典)。"""
+def run(prompt, schema, *, cancelled, timeout=180, report=None):
+    """返回 (模型 JSON 对象, 用量字典)。另存已核验用量，正文无效也不丢失，不附在异常上。"""
+    if report is None:
+        report = {}
     if cancelled():
         raise Cancelled
     exe = find_codex()
@@ -292,8 +294,14 @@ def run(prompt, schema, *, cancelled, timeout=180):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ) as process:
+            report["usage"] = {}
             output = _communicate(process, prompt.encode("utf-8"), cancelled, timeout)
             if process.returncode:
+                if len(output) <= _MAX_OUTPUT_BYTES:
+                    try:
+                        report["usage"] = _usage(output)
+                    except InvalidResult:
+                        pass
                 raise _invocation_failure(output)
             if len(output) > _MAX_OUTPUT_BYTES:
                 raise InvalidResult
@@ -304,7 +312,7 @@ def run(prompt, schema, *, cancelled, timeout=180):
             # 同一来源最多可合写 50 条，结构化正文和证据注释共用事件流的大小限制。
             if info.st_nlink == 1 and 0 < info.st_size <= _MAX_OUTPUT_BYTES:
                 final = path.read_bytes()
-        usage = _usage(output, final=final)
+        usage = report["usage"] = _usage(output, final=final)
         if not final:
             raise InvalidResult
         return _parse(final), usage

@@ -3,6 +3,7 @@ import { timeLabel } from "./tasks.js";
 import { scheduleEditor } from "./schedule.js";
 import { programUpdates } from "./updates.js";
 import { setDiagnosticVersion } from "./diagnostics.js";
+import { openStatistics } from "./statistics.js";
 
 const byId = id => document.getElementById(id);
 const names = {
@@ -111,6 +112,8 @@ function installBlock() {
 }
 
 function update() {
+  byId("open-statistics").hidden = !ready() || !!pick || byId("setup").hidden;
+  byId("open-statistics").disabled = busy;
   if (byId("setup").hidden) return versions?.guard();
   const changed = changes();
   const modified = Object.keys(changed).length || "advanced" in plan.changes();
@@ -211,6 +214,7 @@ function render(result, message, kind) {
 function failClosed(message, forbidden = false) {
   byId("settings-page").hidden = false;
   byId("back-to-paper").hidden = true;
+  byId("open-statistics").hidden = true;
   byId("setup").hidden = true;
   byId("refresh").hidden = forbidden;
   pick = pending = token = null;
@@ -240,6 +244,8 @@ async function reload(message, kind, startup = false) {
 async function run(progress, action) {
   if (busy) return;
   busy = true;
+  byId("open-statistics").disabled = true;
+  byId("statistics")?.close();
   versions?.guard();
   byId("discard").disabled = byId("restore").disabled = true;
   byId("controls").disabled = byId("refresh").disabled = true;
@@ -426,6 +432,9 @@ byId("cancel").onclick = () => {
 };
 byId("pick").onclick = () => run("请在系统窗口中选择文件夹…", choose);
 byId("open-folder").onclick = () => run("正在打开文件夹…", openFolder);
+byId("open-statistics").onclick = () => {
+  if (ready() && !pick && !busy && !byId("setup").inert) openStatistics(request, state.library_epoch);
+};
 byId("setup").onsubmit = event => {
   event.preventDefault();
   update();

@@ -124,7 +124,8 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     }
     if (job?.briefs) counts.push("短讯 " + job.briefs + " 条");
     if (Number.isInteger(job?.pdf_count)) counts.push("PDF " + job.pdf_count + " 份");
-    const seconds = Math.floor(((running() ? Date.now() : Date.parse(job?.updated_at)) - Date.parse(job?.attempt_started_at || job?.started_at)) / 1000);
+    const end = job?.failure_stage === "interrupted" ? NaN : (running() ? Date.now() : Date.parse(job?.updated_at));
+    const seconds = Math.floor((end - Date.parse(job?.attempt_started_at || job?.started_at)) / 1000);
     if (seconds >= 0) counts.push((job?.attempt_started_at ? "本次重试用时 " : "用时 ") + (seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : "") + seconds % 60 + " 秒");
     $("task-count").textContent = counts.join(" · ");
     const gap = job?.target - job?.saved;
@@ -144,23 +145,33 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     if (needsClear) detail.push("当前筛选隐藏了新增内容。");
     $("task-info").textContent = [...new Set(detail.filter(Boolean))].join("\n");
     if (!active() && job) {
-      const input = job.usage?.input_tokens, output = job.usage?.output_tokens;
+      const usage = job.usage ?? {};
+      const input = usage.input_tokens, output = usage.output_tokens;
       const tokens = [];
       if (Number.isSafeInteger(input) && input >= 0) tokens.push("输入 " + input.toLocaleString("zh-CN"));
       if (Number.isSafeInteger(output) && output >= 0) tokens.push("输出 " + output.toLocaleString("zh-CN"));
-      const calls = job.usage?.write_calls;
-      const writes = Number.isSafeInteger(calls) && calls > 0
-        ? "写卡请求 " + calls + " 次（不含筛选）\n" : "";
-      if (tokens.length || writes) {
+      const writes = usage.write_calls;
+      if (tokens.length || writes > 0 || usage.calls > 0 || usage.total_tokens > 0) {
         const info = document.createElement("details"), label = document.createElement("summary");
         label.textContent = "模型用量";
-        const elapsed = Math.floor((Date.parse(job.updated_at) - Date.parse(job.started_at)) / 1000);
-        const total = job.attempt > 1 && elapsed >= 0
-          ? "共 " + job.attempt + " 次尝试，含等待 " + Math.floor(elapsed / 60) + " 分 " + elapsed % 60 + " 秒。\n" : "";
+        const elapsed = Math.floor((end - Date.parse(job.started_at)) / 1000);
+        const attempts = Number.isInteger(job.retries) ? job.retries + 1 : (job.automatic ? 1 : job.attempt);
+        const lines = [];
+        if (attempts > 1 && elapsed >= 0) {
+          lines.push("共 " + attempts + " 次尝试，含等待 " + Math.floor(elapsed / 60) + " 分 " + elapsed % 60 + " 秒。");
+        }
+        if (Number.isSafeInteger(usage.calls) && usage.calls > 0) {
+          lines.push("调用 " + usage.calls + " 次" + (usage.missing_calls ? "，其中 " + usage.missing_calls + " 次用量不完整" : ""));
+        }
+        if (Number.isSafeInteger(writes) && writes > 0) lines.push("写卡请求 " + writes + " 次（不含筛选）");
+        if (tokens.length) lines.push(tokens.join(" · ") + " tokens");
+        if (Number.isSafeInteger(usage.total_tokens) && (usage.total_tokens > 0 || usage.select_reported || usage.write_reported)) {
+          lines.push("已记录合计 " + usage.total_tokens.toLocaleString("zh-CN") + " Token");
+        }
+        lines.push("只计已返回的用量，实际消耗以账号为准。");
         info.open = usageOpen;
         info.ontoggle = () => { if (info.isConnected) usageOpen = info.open; };
-        const totals = tokens.length ? tokens.join(" · ") + " tokens\n" : "";
-        info.append(label, total + writes + totals + "只计已返回的用量，实际消耗以账号为准。");
+        info.append(label, lines.join("\n"));
         $("task-info").append(info);
       }
     }

@@ -38,6 +38,9 @@ def page(folder, scenario, *, startup="", query="?settings=1"):
                             "\nreturn { " + library_exports + " }; })();")
     reader = reader.replace('import { taskPanel, timeLabel, coverageLabel } from "./tasks.js";', tasks)
     script = script.replace('import { timeLabel } from "./tasks.js";', "")
+    statistics = (STATIC / "statistics.js").read_text(encoding="utf-8").replace("export ", "")
+    script = script.replace('import { openStatistics } from "./statistics.js";',
+                            "const openStatistics = (() => {\n" + statistics + "\nreturn openStatistics; })();")
     script = script.replace('import { programUpdates } from "./updates.js";',
                             (STATIC / "updates.js").read_text(encoding="utf-8"))
     script = script.replace('import { scheduleEditor } from "./schedule.js";',
@@ -46,7 +49,7 @@ def page(folder, scenario, *, startup="", query="?settings=1"):
     script = script.replace('import { setDiagnostic } from "./diagnostics.js";', "")
     script = (STATIC / "diagnostics.js").read_text(encoding="utf-8") + "\n" + script.replace(
         'import { setDiagnosticVersion } from "./diagnostics.js";', "")
-    for name in ("setup.css", "reader.css", "library.css", "masthead.png", "sunrise.png"):
+    for name in ("setup.css", "reader.css", "library.css", "statistics.css", "masthead.png", "sunrise.png"):
         shutil.copyfile(STATIC / name, folder / name)
     harness = f"""<script>
     const sample = {data}, sessionToken = "{secrets.token_hex(16)}";

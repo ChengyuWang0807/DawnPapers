@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/setup.css">
   <link rel="stylesheet" href="/static/reader.css">
   <link rel="stylesheet" href="/static/library.css">
+  <link rel="stylesheet" href="/static/statistics.css">
   <script type="module" src="/static/setup.js"></script>
 </head>
 <body>
@@ -21,6 +22,7 @@
     </div>
     <div id="notice" role="status" aria-live="polite" tabindex="-1">正在读取设置…</div>
     <a id="back-to-paper" href="/" hidden>前往日报 →</a>
+    <button type="button" id="open-statistics" aria-haspopup="dialog" hidden>运行统计 →</button>
     <button id="refresh" hidden>重新读取</button>
     <section id="review" hidden>
       <h2>未提交的内容</h2>
@@ -150,6 +152,59 @@
     </details>
   </main>
   </div>
+  <template id="statistics-template">
+    <dialog id="statistics" aria-labelledby="stats-title">
+      <div class="stats-sheet">
+        <div class="stats-mast">
+          <button id="stats-back" autofocus>← 个人设置</button>
+          <img src="/static/masthead.png" alt="朝闻道日报" width="302" height="110">
+          <button id="stats-export" disabled>
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 14v7h18v-7" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+            导出 CSV
+          </button>
+        </div>
+        <div class="stats-head">
+          <div class="stats-title-line">
+            <h1 id="stats-title">运行统计</h1>
+            <button id="stats-help" aria-expanded="false" aria-controls="stats-guide" aria-label="这些数字怎么算" title="这些数字怎么算">?</button>
+          </div>
+          <div id="stats-range" role="group" aria-label="日报日期">
+            <button value="today">今天</button><button value="week">本周</button><button value="month">本月</button>
+            <button value="7">近 7 天</button><button value="30">近 30 天</button><button value="custom">自定义</button>
+          </div>
+        </div>
+        <div id="stats-guide" hidden>
+          <p><b>怎么选</b>　「按期合计」把准备、生成、更新、追加和短讯核验算在同一期。前夜准备归次日。「只比首批」仅看当期尚未发布时发起的正式生成任务。旧版无法确认的任务保留为「生成」。</p>
+          <p><b>怎么算</b>　概览和趋势仅计已结束任务。完成率为完成数除以已结束数，失败和停止也计入开销。平均值只用对应指标完整的期。总用时包括重试等待。每条正文分摊包含短讯和失败开销。</p>
+          <p><b>怎么看</b>　横线表示未知，星号表示可能不全。没有调用模型时用量为零。用量只计已返回的数据，缓存已在输入中。只返回合计的部分归入「未拆分」。Token 无法换算为账号剩余额度。</p>
+          <p>点击任一行可展开明细。页面保留打开时的记录，任务完成后重新打开即可刷新。导出文件包含所选范围的数字和状态。</p>
+        </div>
+        <div id="stats-custom" hidden>
+          <small>按日报归属日期，前夜准备归次日。</small>
+          <label>从 <input type="date" id="stats-from"></label>
+          <label>至 <input type="date" id="stats-to"></label>
+        </div>
+        <div id="stats-message" role="status">正在读取当前库的运行记录…</div>
+        <div id="stats-report" hidden>
+          <div id="stats-overview"></div>
+          <div class="stats-head">
+            <h2>每日趋势</h2>
+            <div id="stats-metric" role="group" aria-label="趋势指标">
+              <button value="total_tokens">Token</button><button value="seconds">用时</button>
+            </div>
+          </div>
+          <div id="stats-trend" tabindex="0" role="region" aria-label="每日趋势，按左右键滚动"></div>
+          <div id="stats-legend"></div>
+          <div id="stats-view" role="group" aria-label="统计口径">
+            <button value="tasks">按任务</button><button value="days">按期合计</button><button value="first">只比首批</button>
+          </div>
+          <p id="stats-scope" role="status"></p>
+          <div class="stats-row stats-headings"><span>日期</span><span>任务</span><span>新增内容</span><span>Token</span><span>用时</span><span>状态</span></div>
+          <div id="stats-rows"></div>
+        </div>
+      </div>
+    </dialog>
+  </template>
   <main id="paper" hidden>
     <div class="mast">
       <button id="back-issue" hidden>← 返回日报</button>

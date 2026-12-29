@@ -29,7 +29,9 @@ class RecommendationFlowTests(TempLibrary):
         self.assertEqual((job["status"], job["saved"]), ("done", 1))
         self.assertEqual([c.kwargs["queries"] for c in self.fetch.call_args_list], [[], ["Agent"]])
         self.assertEqual([len(p["candidates"]) for p in self.prompts()], [0, 1, 1])
-        self.assertEqual(job["usage"], {"input_tokens": 75, "output_tokens": 15, "write_calls": 1})
+        self.assertEqual(job["usage"], dict(input_tokens=75, output_tokens=15, write_calls=1,
+                                            calls=3, missing_calls=0, total_tokens=90,
+                                            select_tokens=60, write_tokens=30, select_reported=2, write_reported=1))
 
     def test_previous_issue_not_selected_and_only_interest_reaches_model(self):
         self.fetch.return_value = (batch(1), [report()])
@@ -115,4 +117,5 @@ class RecommendationFlowTests(TempLibrary):
             dict(event_id="outside", reason="候选外编号")], alternates=[], queries=[]), usage)
         job = self.generate()
         self.assertEqual((job["status"], job["saved"]), ("failed", 0))
-        self.assertEqual(job["usage"], usage)
+        self.assertEqual(job["usage"], dict(usage, calls=1, write_calls=0, missing_calls=0, total_tokens=87,
+                                            select_tokens=87, write_tokens=0, select_reported=1))

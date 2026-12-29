@@ -10,17 +10,43 @@ from .jobs import Stopped
 from .service import SetupError
 
 
-def _record(task, result):
+def _record(task, result, stage):
     if result.get("warning"):
         task.warning(result["warning"])
+    # 无 usage 表示未发起请求（如复用正文），空字典表示已请求但用量未知。
+    if "usage" not in result:
+        return
+    raw = result["usage"] if isinstance(result["usage"], dict) else {}
+    fields = ("input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens", "total_tokens")
+    counts = {k: raw[k] for k in fields if type(raw.get(k)) is int and raw[k] >= 0}
+    total = counts.pop("total_tokens", None)
+    # 每次先合计再累加，缓存与推理只作明细。实报合计不能小于任一已知项。
+    parts = [counts[k] for k in ("input_tokens", "output_tokens") if k in counts]
+    if len(parts) == 2:
+        total = sum(parts)
+    elif total is not None and total < sum(parts):
+        total = None
+    reported = total is not None or bool(parts)
+    tokens = total if total is not None else sum(parts)
+
     usage = dict(task.job["usage"])
-    if result.get("write_requested"):
-        usage["write_calls"] = usage.get("write_calls", 0) + 1
-    for key, value in (result.get("usage") or {}).items():
-        if type(value) is int and value >= 0 and str(key).endswith("tokens"):
-            usage[key] = usage.get(key, 0) + value
-    if usage != task.job["usage"]:
-        task.update(usage=usage)
+    # 历史行若未记录写卡次数，当前重试不足以确定全部次数。
+    if stage == "write" and "write_calls" in usage:
+        usage["write_calls"] += 1
+    if "calls" in usage:
+        usage["calls"] += 1
+        usage["missing_calls"] += int(total is None)
+        usage[stage + "_tokens"] += tokens
+        key = stage + "_reported"
+        usage[key] = usage.get(key, 0) + int(reported)
+        usage["total_tokens"] += tokens
+    elif reported:
+        # 旧任务重试只累加已知用量，不反推历史调用次数和阶段。
+        previous = usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+        usage["total_tokens"] = max(previous, usage.get("total_tokens", 0)) + tokens
+    for key, value in counts.items():
+        usage[key] = usage.get(key, 0) + value
+    task.update(usage=usage)
 
 
 def _shortlist(rows, count):
@@ -171,16 +197,18 @@ class Editor:
                               "json_extract(body,'$.status')<>'failed' LIMIT 1", (after,)).fetchone():
                     return [], []
         task.update(stage="补查近一个月的公开资料", message="")
-        return collect.backfill(now=task.clock(), cursors=self.cursors, progress=task.progress,
-                                cancelled=task.cancelled)
+        with task.measure("collect"):
+            return collect.backfill(now=task.clock(), cursors=self.cursors, progress=task.progress,
+                                    cancelled=task.cancelled)
 
     def scan(self, queries):
         task = self.task
         task.failure_stage = "collect"
         task.update(stage="补搜公开来源" if queries else "采集公开来源", message="")
-        batch, coverage = collect.fetch(now=task.clock(), cursors=self.cursors,
-                                        queries=queries, progress=task.progress, cancelled=task.cancelled,
-                                        paper_only=bool(queries and self.paper_only))
+        with task.measure("collect"):
+            batch, coverage = collect.fetch(now=task.clock(), cursors=self.cursors,
+                                            queries=queries, progress=task.progress, cancelled=task.cancelled,
+                                            paper_only=bool(queries and self.paper_only))
         if not queries and not task.cancelled():
             extra, more = self._backfill(coverage)
             batch = collect._merge(batch + extra) if extra else batch
@@ -209,7 +237,8 @@ class Editor:
         try:
             with TemporaryDirectory(prefix="dawn-evidence-") as root:
                 temp = Path(root).resolve()
-                result = evidence.verify(item, temp, cancelled=task.cancelled, already_seen=self._already_seen)
+                with task.measure("verify"):
+                    result = evidence.verify(item, temp, cancelled=task.cancelled, already_seen=self._already_seen)
                 if result is None:
                     with task.transaction(write=True) as (db, _, _):
                         publication.forget_pending(db, self.day, row["event_id"])
@@ -383,9 +412,9 @@ class Editor:
             task.failure_stage = "write"
             task.update(stage=f"{source} · 根据原文写卡", message="", resume_items=remaining_ids(checked + pending))
             writing = dict(self.context, target=len(checked), retry=task.job["attempt"] > 1)
-            results = ai.write_cards(checked, writing,
-                                     progress=task.progress, cancelled=task.cancelled)
-            _record(task, results)
+            with task.measure("write"):
+                results = ai.write_cards(checked, writing, progress=task.progress, cancelled=task.cancelled)
+            _record(task, results, "write")
             cards = {c["event_ids"][0]: c for c in results["cards"] if c.get("event_ids")}
             interrupted = results.get("outcome") == "fallback"
             if not interrupted and len(checked) > len(cards):
@@ -413,8 +442,9 @@ class Editor:
         task.update(stage="筛选候选", message="")
         choices = _shortlist(ranked, max(20, task.remaining * 2))
         by_id = {i["event_id"]: i for i in choices}
-        result = ai.select(choices, self.context, progress=task.progress, cancelled=task.cancelled)
-        _record(task, result)
+        with task.measure("select"):
+            result = ai.select(choices, self.context, progress=task.progress, cancelled=task.cancelled)
+        _record(task, result, "select")
         self.queries = result.get("queries") or self.queries
         if result["outcome"] == "fallback":
             self.model_failure = "select"
@@ -482,8 +512,9 @@ class Editor:
             if not self.queries and not self.context["topic"]:
                 task.failure_stage = "select"
                 task.update(stage="拟定补搜词", message="")
-                empty = ai.select([], self.context, progress=task.progress, cancelled=task.cancelled)
-                _record(task, empty)
+                with task.measure("select"):
+                    empty = ai.select([], self.context, progress=task.progress, cancelled=task.cancelled)
+                _record(task, empty, "select")
                 self.queries = empty.get("queries")
                 if empty["outcome"] == "fallback":
                     self.model_failure = "select"

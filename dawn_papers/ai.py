@@ -37,20 +37,28 @@ title、summary、detail 中所有阿拉伯数字（含型号）必须逐处用 
 _CANCEL = "已停止，未采用本次模型结果。"
 
 
-def _call(runner, task, schema, data, cancelled):
+def _call(runner, task, schema, data, cancelled, report):
     if cancelled():
         raise ai_cli.Cancelled
     prompt = _BASE + "\n" + task + "\n" + json.dumps(data, ensure_ascii=False, allow_nan=False)
-    if runner is not None:
-        result, usage = runner(prompt, schema, cancelled=cancelled)
-    else:
+    options = {"cancelled": cancelled}
+    if runner is None:
         # 同源长稿共用一次 CLI。按需放宽大批输出的等待时间，仍可随时停止。
         count = len(data["candidates"]) if schema is check.WRITE else 1
-        result, usage = ai_cli.run(prompt, schema, cancelled=cancelled, timeout=180 + max(0, count - 3) * 30)
+        options["timeout"] = 180 + max(0, count - 3) * 30
+        options["report"] = report
+        runner = ai_cli.run
+    try:
+        result, usage = runner(prompt, schema, **options)
+    except (ai_cli.InvalidResult, TimeoutError, subprocess.TimeoutExpired):
+        # 可替换的 runner 也可能仅抛出失败信号，没有回报明细。
+        report.setdefault("usage", {})
+        raise
+    report["usage"] = usage
     if cancelled():
         raise ai_cli.Cancelled
     check.require(isinstance(result, dict))
-    return result, usage
+    return result
 
 
 def _target(context):
@@ -221,19 +229,17 @@ def select(candidates, context, *, progress, cancelled, runner=None) -> dict:
     if not items and not slots["regular"]:
         return _empty("no_match", reason="没有可选短讯。")
     progress(f"正在比较 {len(items)} 条候选" if items else "正在拟定补搜词")
-    usage = {}
+    report = {}
     try:
-        raw, usage = _call(runner, _SELECT, check.SELECT,
-                           _selection_input(items.values(), context, ready), cancelled)
-        return dict(_selection(raw, items, context), usage=usage)
+        raw = _call(runner, _SELECT, check.SELECT,
+                    _selection_input(items.values(), context, ready), cancelled, report)
+        return dict(_selection(raw, items, context), **report)
     except ai_cli.Cancelled:
-        return _empty("fallback", warning=_CANCEL)
+        return _empty("fallback", warning=_CANCEL, **report)
     except _FAILURES as exc:
-        result = _empty("fallback", warning=_failure("筛选" if items else "拟词", exc))
-        if usage:
-            result["usage"] = usage
+        result = _empty("fallback", warning=_failure("筛选" if items else "拟词", exc), **report)
         if cancelled():
-            return _empty("fallback", warning=_CANCEL)
+            return _empty("fallback", warning=_CANCEL, **report)
         for key, c in items.items():
             kind = c.get("kind", "regular")
             if key in ready and slots[kind]:
@@ -286,9 +292,7 @@ def write_cards(candidates, context, *, progress, cancelled, runner=None) -> dic
                                 "遇到复杂单位或缺少明确对照时，改为有证据的定性描述。")
             enabled = DIRECTIONS if (context.get("topic") or "").strip() else context.get("directions", DIRECTIONS)
             instruction += "\n可选方向为" + "、".join(d for d in DIRECTIONS if d in enabled) + "。"
-            result["write_requested"] = True
-            raw, result["usage"] = _call(runner, instruction, check.WRITE,
-                                         {"candidates": pending}, cancelled)
+            raw = _call(runner, instruction, check.WRITE, {"candidates": pending}, cancelled, result)
             check.require(set(raw) == {"cards"} and isinstance(raw["cards"], list))
             seen = set()
             for card in raw["cards"]:
@@ -312,12 +316,12 @@ def write_cards(candidates, context, *, progress, cancelled, runner=None) -> dic
                 # 已定位到候选、逐条内容未通过，允许后续候补继续。整份响应无法识别时才重试。
                 result["warning"] = "本批卡片输出不合格，已跳过未通过原文校验的内容。"
         except ai_cli.Cancelled:
-            return dict(cards=[], warning=_CANCEL)
+            return dict(result, cards=[], warning=_CANCEL)
         except _FAILURES as exc:
             result["outcome"] = "fallback"
             result["warning"] = _failure("写卡", exc)
     if cancelled():
-        return dict(cards=[], warning=_CANCEL)
+        return dict(result, cards=[], warning=_CANCEL)
     if skipped or len(complete) < len(items):
         result.setdefault("warning", "部分候选缺少合格的正文或证据，已跳过。")
     result["cards"] = [complete[key] for key in items if key in complete]

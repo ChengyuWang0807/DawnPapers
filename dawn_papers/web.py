@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import catalog, feedback, jobs, reading, store, timing, updates, upgrader
+from . import catalog, feedback, jobs, reading, run_stats, store, timing, updates, upgrader
 from .service import SetupError, SetupService, STORAGE_ERRORS
 
 
@@ -225,6 +225,13 @@ def create_app(config_dir=None, picker=None, opener=None):
         if day > tasks.today():
             raise SetupError("not_found")
         return service.read(catalog.sources, day, _epoch(request), allow_empty=True)
+
+    @app.get("/statistics")
+    def statistics(request: Request):
+        if set(request.query_params) != {"epoch"}:
+            raise SetupError("invalid_input")
+        epoch = _epoch(request)
+        return service.read(run_stats.statistics, (tasks.today(), epoch), epoch, allow_empty=True)
 
     @app.get("/storage")
     def storage(request: Request):

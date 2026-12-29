@@ -1,0 +1,159 @@
+#open-statistics { margin-left: 1.5em; font-size: 16px; padding: 0 .5em; border: none; color: var(--red); }
+#settings-page:has(#setup[inert]) #open-statistics { display: none; }
+#statistics {
+  --green: #1e513e;
+  --series0: var(--red);
+  --series1: var(--green);
+  --series2: #89745b;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  background: #fcf9f4;
+  color: var(--ink);
+  font: clamp(16px, 1.45vw, 22px)/1.45 var(--serif);
+  font-variant-numeric: lining-nums tabular-nums;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+#statistics.night {
+  color-scheme: dark;
+  background: #191917;
+  --ink: #f1e8dc;
+  --muted: #c5baac;
+  --red: #ff8973;
+  --green: #78bea0;
+  --rule: #756f65;
+  --series2: #b69d72;
+}
+.stats-sheet { width: min(94%,1440px); margin: 0 auto 4em; }
+.stats-mast {
+  display: grid;
+  grid-template-columns: 1fr min(25%,338px) 1fr;
+  align-items: center;
+  border-bottom: 5px double;
+  padding: .15em 0;
+}
+.stats-mast img { width: 100%; mix-blend-mode: multiply; filter: brightness(1.05); }
+.night .stats-mast img { mix-blend-mode: screen; filter: invert(1) hue-rotate(180deg); }
+#statistics button {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: .35em .08em;
+  font-size: inherit;
+  min-height: 38px;
+}
+#stats-back { justify-self: start; }
+#stats-export { justify-self: end; display: flex; align-items: center; gap: .4em; }
+#statistics button:disabled { opacity: .45; }
+#statistics button:hover:enabled, #statistics summary:hover { color: var(--red); }
+.stats-head, #statistics [role=group], #stats-custom, #stats-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3em 1.6em;
+}
+.stats-head { justify-content: space-between; padding: .65em 0; }
+#statistics h1 { color: var(--red); margin: 0; font-size: 2.5em; line-height: 1.2; }
+.stats-title-line { display: flex; align-items: center; gap: .7em; }
+#statistics #stats-help {
+  width: 30px; height: 30px; min-height: 30px; padding: 0;
+  color: var(--muted); border: 1px solid; border-radius: 50%; font-size: 18px;
+}
+#statistics #stats-help:is(:hover,[aria-expanded=true]) { color: var(--red); }
+#stats-guide { padding-bottom: .5em; }
+#stats-guide b { color: var(--ink); }
+#statistics h2 { font-size: 1.45em; }
+#statistics [aria-pressed=true] { color: var(--red); box-shadow: inset 0 -3px; }
+#stats-custom { justify-content: flex-end; padding-bottom: .6em; font-size: .85em; }
+#stats-custom input { padding: .15em .4em; min-height: 36px; }
+#stats-message:not(:empty) { padding: .65em 0; text-align: center; }
+#stats-message button { margin-left: 1em; color: var(--red); }
+#stats-overview {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  padding: .9em 0;
+  border-block: 1px solid;
+  text-align: center;
+}
+#stats-overview > div { padding: 0 .35em; }
+#stats-overview > div + div { border-left: 1px solid var(--rule); }
+#stats-overview strong { display: block; font-size: 2.1em; line-height: 1.35; }
+#stats-overview > div:first-child strong { color: var(--red); }
+#stats-overview small { text-wrap: balance; }
+#statistics small, #statistics p { font: 14px/1.55 "Microsoft YaHei", sans-serif; color: var(--muted); }
+#stats-trend { overflow-x: auto; }
+#stats-trend svg { display: block; width: 100%; }
+#stats-trend text { font-size: 15px; fill: currentColor; }
+#stats-trend .compact text { font-size: clamp(11px,3vw,14px); }
+#stats-trend .stats-hit:hover { fill: currentColor; fill-opacity: .04; }
+#stats-trend text:not([text-anchor]) { text-anchor: middle; }
+#stats-trend .bar-label { font-weight: bold; }
+#stats-legend { justify-content: center; font-size: .85em; margin: .45em 0 .9em; }
+#stats-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 1.2em;
+  height: .7em;
+  margin-right: .4em;
+  background: var(--color);
+}
+#stats-view { border-top: 1px solid; padding-top: .35em; }
+#stats-scope { margin: .6em 0; }
+.stats-row {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 1.65fr 1fr 1.2fr 1.15fr 1em;
+  align-items: center;
+  border-top: 1px solid var(--rule);
+  padding: .6em .5em;
+  gap: .45em;
+  width: 100%;
+  margin: 0;
+  font-size: .92em;
+  color: inherit;
+  font-weight: normal;
+}
+.stats-headings { border-block: 1px solid; font-weight: bold; }
+#stats-rows details:first-child summary { border-top: 0; }
+.stats-row::after { content: "+"; text-align: center; font-size: 1.25em; }
+.stats-headings::after { content: none; }
+#stats-rows [open] summary::after { content: "−"; }
+#stats-rows .done { color: var(--green); }
+#stats-rows .failed { color: var(--red); }
+.stats-more {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%, 205px),1fr));
+  gap: .65em;
+  font: 15px/1.55 "Microsoft YaHei", sans-serif;
+  padding: 1em;
+  margin-bottom: .7em;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.stats-more p { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 850px) {
+  #statistics [role=group] { gap: .2em .95em; }
+  #stats-overview { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 1em; }
+  #stats-overview > div:nth-child(3) { border-left: 0; }
+  #stats-overview strong { font-size: 1.5em; }
+  #statistics h1 { font-size: 1.75em; }
+  #statistics small, #statistics p { font-size: 13px; }
+}
+@media (max-width: 680px) {
+  #stats-custom { gap: .35em; }
+  #stats-custom small { flex-basis: 100%; }
+  #stats-custom input { width: 9.4em; }
+  .stats-mast { grid-template-columns: 1fr 1fr; }
+  .stats-mast img { grid-area: 1 / 1 / 2 / 3; width: min(48%,190px); margin: auto; }
+  #statistics #stats-range { display: grid; grid-template-columns: repeat(3,1fr); width: 100%; }
+  #stats-custom { justify-content: space-between; }
+  #stats-overview small { display: block; }
+  .stats-headings { display: none; }
+  #stats-rows details:first-child summary { border-top: 1px solid; }
+  .stats-row { grid-template-columns: 1.26fr 1fr 1.34fr 1em; padding-inline: 0; }
+  .stats-row span:nth-child(4)::after { content: " Token"; font-size: .85em; }
+  .stats-row::after { grid-area: 1 / 4 / 3 / 5; }
+}
