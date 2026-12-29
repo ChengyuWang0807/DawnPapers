@@ -135,6 +135,23 @@ summary { width: fit-content; margin-top: 12px; color: var(--muted); }
 #notice.success + #back-to-paper { margin: 0 0 14px; font-weight: bold; }
 #generate-hint { flex-basis: 100%; text-align: center; }
 #generate[hidden] + #generate-hint { display: none; }
+#daily-cost { display: block; font: 13px/1.5 system-ui; }
+#append-cost, #retry-cost { display: block; margin-top: .45em; font: 13px/1.6 system-ui; }
+.diagnostic-link, #paper .diagnostic-link {
+  border: 0; color: var(--red); font: 14px/1.5 system-ui; padding: 4px 0; min-height: 32px;
+  text-decoration: underline; text-underline-offset: .25em;
+}
+#diagnostic {
+  max-width: min(92vw, 30rem); width: 100%; padding: clamp(16px, 4vw, 28px);
+  color: var(--ink); background: #fcf9f4; border: 1px solid var(--rule); border-top: 4px double;
+}
+#diagnostic::backdrop { background: rgb(12 10 8 / 55%); }
+#diagnostic-text { field-sizing: content; max-height: 46dvh; font-size: 15px; line-height: 1.55; }
+#diagnostic .row { justify-content: flex-end; margin-top: .8em; }
+#diagnostic-copy { background: var(--red); border-color: var(--red); color: white; }
+.night #diagnostic { background: #191917; }
+.night #paper .diagnostic-link { color: var(--active); }
+.night #diagnostic button:hover { color: #fff; background: #822611; }
 #options:disabled #advanced .schedule { color: var(--muted); }
 footer { justify-content: flex-end; flex-wrap: wrap; padding-top: 12px; }
 #progress { margin-right: auto; }

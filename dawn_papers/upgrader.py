@@ -37,8 +37,11 @@ def is_switching(config):
         return True
 
 
-def _status(stage="idle", target="", message=""):
-    return dict(stage=stage, target=target, message=message)
+def _status(stage="idle", target="", message="", *, failure_stage=None):
+    state = dict(stage=stage, target=target, message=message)
+    if failure_stage:
+        state["failure_stage"] = failure_stage
+    return state
 
 
 def _discard(work, manifest):
@@ -88,11 +91,12 @@ class Installer:
                     or self.versions.current not in (previous, target)):
                 return _status()
             if code == "restarting" and not is_switching(self.config):
-                return _status("failed", target, "上次更新意外中断，请核对当前版本后重试。")
+                return _status("failed", target, "上次更新意外中断，请核对当前版本后重试。", failure_stage="restarting")
             stage, message = _RESULTS[code]
             if code == "done" and self.versions.current != target:
                 return _status()
-            return _status(stage, target, message)
+            failed = stage in ("failed", "rolled_back")
+            return _status(stage, target, message, failure_stage="restarting" if failed else None)
         except (OSError, KeyError, ValueError):
             return _status()
 
@@ -119,7 +123,7 @@ class Installer:
                     "checking", "downloading", "verifying", "restarting"):
                 raise SetupError("operation_conflict", "已有更新在进行中。")
             if not current["can_install"] or current["available"] != target:
-                raise SetupError("operation_conflict", "可用版本已变化，请重新检查更新。")
+                raise SetupError("operation_conflict", "可用版本已变化，请重新检查程序版本。")
             if _busy(self.manager):
                 raise SetupError("operation_conflict", "正在出刊或收尾，等任务结束后再更新。")
             self.active = _status("checking", target)
@@ -163,9 +167,10 @@ class Installer:
                     raise SetupError("unavailable", "无法启动更新助手，请检查权限或手动下载。")
                 self.active = None
         except SetupError as exc:
-            self.active = _status("failed", target, exc.message)
+            self.active = _status("failed", target, exc.message, failure_stage=self.active["stage"])
         except Exception:
-            self.active = _status("failed", target, "未能准备更新，请检查安装目录权限和可用空间。")
+            self.active = _status("failed", target, "未能准备更新，请检查安装目录权限和可用空间。",
+                                  failure_stage=self.active["stage"])
         finally:
             # 只清理本次创建的暂存区，原程序和备份始终在其外。
             if (work is not None and work.parent == ROOT.parent and work.name.startswith(".dawn-update-")

@@ -7,7 +7,7 @@ from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
-from dawn_papers import jobs, pipeline
+from dawn_papers import jobs, pipeline, reading, store
 import test_backend
 from test_pipeline import batch, model, report, verify
 
@@ -140,3 +140,41 @@ class WebTaskTests(unittest.TestCase):
         self.assertEqual(self.get("/sources")["coverage"], [a, b])
         self.assertEqual(self.get("/issues/" + self.day)["coverage"], [a, b])
         self.assertEqual(self.get("/sources")["sources"][0]["status"], "partial")
+
+    def test_coverage_without_jobs_or_scans(self):
+        self.assertEqual(self.get("/sources")["coverage"], [])
+        issues, assets = test_backend.BackendTests.sample_issues(self)
+        self.when = self.when.replace(month=12, day=20)
+        reading.install_issues(self.folder, issues, assets)
+        self.assertEqual(self.get("/issues/" + issues[1]["day"]), issues[1])
+        self.assertEqual(self.get("/sources")["coverage"], [])
+
+    def test_latest_same_day_coverage_without_republishing(self):
+        retained = dict(report(), channel="仅原刊有记录")
+        self.fetch.return_value = (batch(15), [report(), retained])
+        self.wait(self.send("/tasks", self.payload("first")))
+        path = "/issues/" + self.day
+        original = self.get(path)
+        html = self.folder / "reports" / (self.day + ".html")
+        offline = html.read_bytes()
+        # 重试前后缺口数量相同，渠道变化。次日草稿比当天任务更晚写入。
+        gap = dict(report("partial"), gaps=[report()["requested"]])
+        other = dict(gap, channel="另一渠道")
+        span = ["2026-07-12T07:00:00+08:00", "2026-07-12T08:00:00+08:00"]
+        later = dict(report(), channel="另一渠道", requested=span, covered=span)
+        first = [dict(report(), channel="补查渠道"), dict(later, channel="补查渠道")]
+        retry = dict(job_id="retry", day=self.day, status="failed", coverage=[gap, *first])
+        with store.open_library(self.folder, writable=True) as (db, _):
+            jobs._save(db, retry, lambda: self.when)
+        self.assertEqual(self.get(path)["coverage"], [gap, retained, *first])
+        self.assertEqual(self.get("/sources")["coverage"], [gap, retained, *first])
+        with store.open_library(self.folder, writable=True) as (db, _):
+            jobs._save(db, dict(retry, attempt=2, coverage=[report(), other, later]), lambda: self.when)
+            jobs._save(db, dict(retry, job_id="tomorrow", day="2026-07-13", draft=True), lambda: self.when)
+        expected = [report(), retained, other, later]
+        before = (self.folder / store.DATABASE).read_bytes()
+        with patch("dawn_papers.library._issues", side_effect=AssertionError("正文不扫描历史")):
+            self.assertEqual(self.get(path), dict(original, coverage=expected))
+        self.assertEqual(self.get("/sources")["coverage"], expected)
+        self.assertEqual((self.folder / store.DATABASE).read_bytes(), before)
+        self.assertEqual(html.read_bytes(), offline)

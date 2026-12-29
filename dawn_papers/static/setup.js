@@ -2,6 +2,7 @@ import { openReader } from "./reader.js";
 import { timeLabel } from "./tasks.js";
 import { scheduleEditor } from "./schedule.js";
 import { programUpdates } from "./updates.js";
+import { setDiagnosticVersion } from "./diagnostics.js";
 
 const byId = id => document.getElementById(id);
 const names = {
@@ -51,7 +52,7 @@ async function request(path, method = "GET", data) {
   const result = await response.json();
   if (!response.ok) {
     throw Object.assign(new Error(result.message || "本机服务返回错误。"), {
-      status: response.status, code: result.code,
+      status: response.status, code: result.code, diagnostic: result.diagnostic,
     });
   }
   if (path === "/bootstrap") {
@@ -220,6 +221,7 @@ function failClosed(message, forbidden = false) {
 async function reload(message, kind, startup = false) {
   try {
     const result = await request("/bootstrap");
+    setDiagnosticVersion(result.updates?.current);
     if (result.updates) versions ??= programUpdates(request, result.updates, installBlock);
     if (result.state === "ready") versions?.start();
     if (startup && result.state === "ready" && new URLSearchParams(location.search).get("settings") !== "1") {

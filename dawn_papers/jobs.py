@@ -15,6 +15,7 @@ from .service import SetupError, STORAGE_ERRORS
 
 BEIJING = timezone(timedelta(hours=8))
 _PRIVATE = {"epoch", "runner", "topic", "settings_version", "automatic_key", "resume_items", "resume_order"}
+_FAILURE_STAGES = ("library", "collect", "select", "verify", "write", "save", "export", "interrupted")
 STOPPED = {"done", "cancelled", "failed"}
 
 
@@ -42,7 +43,13 @@ def _load(db, key=None, *, day=None):
     return json.loads(row[0]) if row else None
 
 
+def _check_failure_stage(job):
+    if job["status"] not in ("failed", "retry_wait") or job.get("failure_stage") not in _FAILURE_STAGES:
+        job.pop("failure_stage", None)
+
+
 def _save(db, job, clock):
+    _check_failure_stage(job)
     job["updated_at"] = clock().isoformat(timespec="seconds")
     db.execute("INSERT INTO jobs(id,day,body) VALUES(?,?,?) "
                "ON CONFLICT(id) DO UPDATE SET body=excluded.body",
@@ -94,7 +101,8 @@ def _recover(job, directory, epoch):
         return False
     if handle is not None:
         handle.close()
-    job.update(status="failed", stage="任务中断", reason="上次进程已退出，可重试补齐未完成的部分。")
+    job.update(status="failed", stage="任务中断", failure_stage="interrupted",
+               reason="上次进程已退出，可重试补齐未完成的部分。")
     return True
 
 
@@ -175,7 +183,7 @@ class Jobs:
         if _table(db, "draft_warnings"):
             row = db.execute("SELECT skipped FROM draft_warnings WHERE day=?", (day,)).fetchone()
             if row:
-                return f"本次发布跳过了 {row[0]} 条附件缺失或损坏的预备稿。可检查今日更新，其他资料不受影响。"
+                return f"本次发布跳过了 {row[0]} 条附件缺失或损坏的预备稿。可点击「更新今日日报」，其他资料不受影响。"
 
     def export(self, epoch, day):
         from .offline import export_issues
@@ -223,6 +231,7 @@ class Jobs:
                 if job["status"] == "retry_wait":
                     result.update(status="cancelled", stage="等待已结束", reason="任务、日期、设置或当前资料库已变化。")
                     result.pop("next_retry_at", None)
+        _check_failure_stage(result)
         return result
 
     def submit(self, body, *, wait=False, topic="", batch=None, automatic_key="", draft=False, attempt=1):
@@ -393,6 +402,7 @@ class Task:
         self.runner = job["runner"]
         self.last_poll = -1.0
         self._cancelled = False
+        self.failure_stage = None
 
     @property
     def remaining(self):
@@ -441,6 +451,8 @@ class Task:
     def finish(self, status, reason):
         try:
             with self.transaction(write=True, finish=True) as (db, _, lib):
+                if status == "failed":
+                    self.job["failure_stage"] = self.failure_stage
                 if status == "failed" and self.job["automatic"]:
                     from . import timing
                     preferences = timing.preferences(db) or {}

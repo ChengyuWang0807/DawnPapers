@@ -197,6 +197,22 @@ function queryCutoff(data) {
   return Number.isFinite(latest) ? eventClock.format(latest) : "";
 }
 
+function hasGap(item) {
+  return item.channel && (item.status === "failed" || item.status === "partial" ||
+    item.gaps?.some(span => Array.isArray(span) && span.length === 2));
+}
+
+function coverageRow(item, showRange) {
+  const lines = [coverageLabel(hasGap(item) && item.status !== "failed" ? {...item, status:"partial"} : item)];
+  const wholeGap = item.gaps?.some(gap => Array.isArray(gap) && gap[0] === item.requested?.[0] && gap[1] === item.requested?.[1]);
+  if (showRange && item.requested && !wholeGap) lines.push("查询时段 " + item.requested.map(timeLabel).join(" 至 "));
+  if (item.covered) lines.push("已覆盖 " + item.covered.map(timeLabel).join(" 至 "));
+  for (const gap of item.gaps ?? []) {
+    if (Array.isArray(gap)) lines.push("缺口 " + gap.map(timeLabel).join(" 至 "));
+  }
+  return node("p", "muted", lines.join("\n"));
+}
+
 function dateLabel(card, day) {
   const date = card.event_at && new Date(card.event_at);
   if (!date || !Number.isFinite(date.getTime())) return "收录于 " + day.slice(5).replace("-", ".");
@@ -308,8 +324,26 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   const root = get("library");
   const enter = get("open-library");
   const notice = get("reader-notice");
+  const directory = get("directory");
+  const gaps = button("", "", () => showDirectory(true));
+  gaps.id = "coverage-gaps";
+  gaps.hidden = true;
+  gaps.setAttribute("aria-haspopup", "dialog");
+  directory.after(gaps);
+  directory.onclick = () => showDirectory(false);
   let library, origin, tasks, generation = 0, expired = false;
   let issue, evidence, direction = "";
+
+  function reportCoverage(daily, job, today) {
+    const day = daily === null ? today : daily?.day;
+    const recent = day && job?.day === day && !job.draft ? job.coverage ?? [] : [];
+    // 同名渠道按整组替换。一次扫描可能同时有补查和近期两个区间。
+    const replaced = new Set(recent.map(row => row.channel));
+    const rows = (daily?.coverage ?? []).filter(row => !replaced.has(row.channel)).concat(recent);
+    const count = new Set(rows.filter(hasGap).map(row => row.channel)).size;
+    gaps.hidden = !count;
+    gaps.textContent = count ? count + " 个渠道未查完" : "";
+  }
 
   // 两个视图可能收到早于写入的响应。只记本页确认过的已读，不改动刊序或反馈。
   const read = new Set(), reading = new Set();
@@ -683,7 +717,8 @@ export async function openReader(days, topics, request, epoch, settings, prepare
       if (restore?.source) sources.value = restore.source;
       if (sources.selectedIndex < 0) sources.selectedIndex = 0;
       get("filters").hidden = false;
-      get("filters").append(get("directory"));
+      if (directory.parentNode !== get("filters")) get("filters").append(directory, gaps);
+      reportCoverage(issue);
       get("edition").textContent = editionLabel(day, issue.cards);
       document.title = day + " · 朝闻道日报";
       filter(live ? previous : null);
@@ -808,10 +843,23 @@ export async function openReader(days, topics, request, epoch, settings, prepare
     });
   }
 
-  get("directory").onclick = () => {
+  function showDirectory(onlyGaps) {
     const day = dates.value;
     const path = "/sources" + scope + (day ? "&day=" + encodeURIComponent(day) : "");
-    inspect("catalog", "信息源目录", path, (content, data, box) => {
+    inspect("catalog", "信息源目录", path, (container, data, box) => {
+      const content = node("div");
+      if (onlyGaps) {
+        const missing = node("div", "coverage-missing");
+        const rows = (data.coverage ?? []).filter(hasGap);
+        missing.append(node("p", "", (data.day || "本期") + (rows.length ? " · 未查完的渠道（北京时间）" : " · 暂无已知缺口。")));
+        for (const row of rows) missing.append(coverageRow(row, true));
+        const toggle = button("查看全部", "coverage-toggle", () => {
+          onlyGaps = !onlyGaps;
+          toggle.textContent = onlyGaps ? "查看全部" : "只看缺口";
+          container.lastChild.replaceWith(onlyGaps ? missing : content);
+        });
+        container.append(toggle, missing);
+      } else container.append(content);
       content.append(node("p", "muted", (data.day || "暂无日报") + " · 按主出处统计，发现渠道不重复计入。这里显示渠道检查情况，单篇依据见「深入总结」。"));
       const cutoff = data.day && queryCutoff(data);
       if (cutoff) content.append(node("p", "muted",
@@ -849,15 +897,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
         const intervals = new Map();
         for (const {channel} of data.coverage) intervals.set(channel, (intervals.get(channel) || 0) + 1);
         for (const item of data.coverage) {
-          const lines = [coverageLabel(item)];
-          if (item.requested && intervals.get(item.channel) > 1) {
-            lines.push("查询时段 " + item.requested.map(timeLabel).join(" 至 "));
-          }
-          if (item.covered) lines.push("已覆盖 " + item.covered.map(timeLabel).join(" 至 "));
-          for (const gap of item.gaps ?? []) {
-            if (Array.isArray(gap)) lines.push("缺口 " + gap.map(timeLabel).join(" 至 "));
-          }
-          list.append(node("p", "muted", lines.join("\n")));
+          list.append(coverageRow(item, intervals.get(item.channel) > 1));
         }
         content.append(list);
       }
@@ -875,7 +915,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
         content.append(leads);
       }
     });
-  };
+  }
 
   for (const topic of ["", ...topics]) {
     const tab = button(topic || "全部方向", "", () => { direction = topic; filter(); });
@@ -887,7 +927,7 @@ export async function openReader(days, topics, request, epoch, settings, prepare
   dates.onchange = () => turn(dates.selectedIndex);
   get("older").onclick = () => turn(dates.selectedIndex + 1);
   get("newer").onclick = () => turn(dates.selectedIndex - 1);
-  tasks = taskPanel({request, settings, epoch, stale:report, sync, view, warn,
+  tasks = taskPanel({request, settings, epoch, stale:report, sync, view, warn, reportCoverage,
     prepared: () => preparedDay,
     readToday: day => days.includes(day) ? turn(days.indexOf(day)) : sync(day).catch(report),
     displayed: () => !days.length ? null : !dates.disabled && issue?.day === dates.value ? issue : undefined});

@@ -89,6 +89,7 @@ class JobTests(TempLibrary):
         self.assertNotIn("泄漏", str(first))
         self.assertEqual(first["status"], "failed")
         self.assertNotIn("retryable", first)
+        self.assertNotIn("failure_stage", first)
         self.manager.worker = self.work
         again = self.control(first["job_id"])
         self.assertEqual(again["job_id"], first["job_id"])
@@ -96,6 +97,43 @@ class JobTests(TempLibrary):
         self.assertEqual(again["saved"], 5)
         self.assertEqual(self.control(first["job_id"]), again)
         self.assertEqual(again["first_new_card_id"], "a")
+
+    def test_failure_stage_rejects_free_text_and_invalid_saved_values(self):
+        def fail(task):
+            task.update(stage="示例来源 · 根据原文写卡")
+            task.failure_stage = task.job["stage"]
+            return "failed", "仅供页面显示"
+
+        self.manager.worker = fail
+        result = self.manager.submit(self.request(), wait=True)
+        self.assertNotIn("failure_stage", result)
+        with self.manager.library(self.epoch, writable=True) as (db, _, _):
+            self.assertNotIn("failure_stage", jobs._load(db))
+            db.execute("UPDATE jobs SET body=json_set(body,'$.failure_stage',json_array('write'))")
+        self.assertNotIn("failure_stage", self.manager.status(self.epoch)["job"])
+
+    def test_failure_stage_only_during_retry_wait(self):
+        from dawn_papers import timing
+        self.service.official = True
+        timing._remember(self.config, {"enabled": True})
+
+        def fail(task):
+            task.failure_stage = "select"
+            return "failed", "稍后重试"
+
+        self.manager.worker = fail
+        first = self.manager.submit(self.request(), wait=True, automatic_key="morning")
+        self.assertEqual((first["status"], first["stage"], first["failure_stage"]),
+                         ("retry_wait", "等待重试", "select"))
+        key = first["job_id"]
+        self.clock += timedelta(days=1)
+        expired = self.manager.status(self.epoch, key)
+        self.assertEqual(expired["status"], "cancelled")
+        self.assertNotIn("failure_stage", expired)
+        self.clock -= timedelta(days=1)
+        self.assertNotIn("failure_stage", self.control(key, op="cancel"))
+        with self.manager.library(self.epoch) as (db, _, _):
+            self.assertNotIn("failure_stage", jobs._load(db))
 
     def test_two_tabs_cancel_preserves_committed_progress_before_retry(self):
         start, end = Event(), Event()
@@ -134,6 +172,7 @@ class JobTests(TempLibrary):
             jobs._save(db, job, self.manager.clock)
         status = self.manager.status(self.epoch)
         self.assertEqual(status["job"]["status"], "failed")
+        self.assertEqual(status["job"]["failure_stage"], "interrupted")
         self.assertEqual(self.control(key)["status"], "done")
         self.assertEqual(self.runs, [10, 7])
 

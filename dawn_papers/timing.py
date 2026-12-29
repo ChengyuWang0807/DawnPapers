@@ -89,6 +89,14 @@ def _remember(config, data):
         raise
 
 
+def _diagnostic(state):
+    data = {k: state[k] for k in ("stage", "windows_code", "timeout") if k in state}
+    data["result"] = state["status"]
+    if state["status"] == "restored" and type(state.get("enabled")) is bool:
+        data["enabled"] = state["enabled"]
+    return data
+
+
 def describe(manager, settings, prefs, *, actual=None):
     svc = manager.service
     state = _installed(svc.config_dir) if svc.official else {}
@@ -100,7 +108,7 @@ def describe(manager, settings, prefs, *, actual=None):
     if not svc.official:
         result["status"] = "独立体验环境，系统计划未启用"
     elif actual and not actual.get("ok"):
-        result.update(status=actual["message"], synced=False, available=False)
+        result.update(status=actual["message"], synced=False, available=False, diagnostic=_diagnostic(actual))
     elif not enabled:
         result["status"] = "Windows 计划尚未启用"
     elif not settings["auto_run"] or not settings["directions"]:
@@ -157,5 +165,5 @@ def change(manager, body):
         else:
             state = windows_tasks.remove(svc.config_dir, previous=previous, commit=commit)
         if not state.get("ok"):
-            raise SetupError("unavailable", state["message"])
+            raise SetupError("unavailable", state["message"], diagnostic=_diagnostic(state))
         return describe(manager, lib.settings, prefs, actual=state)

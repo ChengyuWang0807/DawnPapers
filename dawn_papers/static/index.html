@@ -80,6 +80,7 @@
                 <p id="schedule-note" role="status"></p>
                 <button type="button" id="install-plan" hidden>在本机开启</button>
                 <button type="button" id="schedule-check" class="link" hidden>重新检查</button>
+                <button type="button" id="schedule-diagnostic" class="diagnostic-link" hidden>查看诊断摘要</button>
               </div>
               <p id="schedule-hint" hidden></p>
               <details id="schedule-panel" hidden>
@@ -132,9 +133,11 @@
       <summary>程序更新 <small id="installed-version"></small></summary>
       <div class="version-row">
         <label><input type="checkbox" id="automatic-check"> 自动检查新版本</label>
-        <button type="button" id="version-check">立即检查</button>
+        <button type="button" id="version-check" aria-describedby="version-cost">检查程序版本</button>
+        <small id="version-cost">仅联网检查，不消耗 Codex 额度，不会安装。</small>
       </div>
       <p id="version-result" role="status" aria-live="polite" tabindex="-1"></p>
+      <button type="button" id="version-diagnostic" class="diagnostic-link" hidden>查看诊断摘要</button>
       <p id="version-time"></p>
       <p id="version-hint" hidden></p>
       <div class="version-row">
@@ -143,7 +146,7 @@
         <a id="version-notes" target="_blank" rel="noopener noreferrer">查看发布页</a>
         <a id="version-download" hidden target="_blank" rel="noopener noreferrer">手动下载 Windows ZIP</a>
       </div>
-      <p>GitHub 公开发布，无需登录。开启后，打开朝闻道时每天检查一次，所有资料库共用此设置。检查不消耗 Codex 额度，只有点击「立即更新」才会安装。</p>
+      <p>GitHub 公开发布，无需登录。开启自动检查后，打开朝闻道时每天检查一次，所有资料库共用此设置。点击「立即更新」才会安装。</p>
     </details>
   </main>
   </div>
@@ -161,7 +164,10 @@
         </div>
         <div class="edition-row">
           <span id="edition"></span>
-          <button id="check-update" title="检查当天的日报内容" hidden>检查更新</button>
+          <div class="daily-action">
+            <button id="check-update" aria-describedby="daily-cost" hidden>更新今日日报</button>
+            <small id="daily-cost" hidden>可能消耗 Codex 额度</small>
+          </div>
         </div>
       </div>
       <h1><img src="/static/masthead.png" alt="朝闻道日报 · Dawn Papers"></h1>
@@ -191,8 +197,8 @@
     <div id="paper-status" role="status"></div>
     <div id="stories"></div>
     <div id="paper-end">
-      <button id="generate" class="primary" hidden>生成今日日报</button>
-      <small id="generate-hint">将联网查找资料并使用 Codex 额度。可收起进度，稍后回来查看。</small>
+      <button id="generate" class="primary" aria-describedby="generate-hint" hidden>生成今日日报</button>
+      <small id="generate-hint">将联网查找资料，可能消耗 Codex 额度。可收起进度，稍后回来查看。</small>
       <form id="append-form" autocomplete="off" hidden>
         <p id="topic-required" hidden>所有方向已关闭。可指定主题生成今天的内容，或在个人设置中开启方向。</p>
         <details id="append-options">
@@ -204,7 +210,8 @@
           <p id="topic-hint">仅填可公开搜索的技术关键词，最多 80 字。请勿填写账号、网址或私密信息。<br>
             选填 1～50 条。临时主题可跨关闭方向，不改变偏好。收起即恢复默认。<br>输入「Codex 额度重置」「反重力重置」只查相关公告。单写「GPT 重置」会同时查 ChatGPT 和 Codex。每期最多 3 条短讯。</p>
         </details>
-        <button id="append" class="primary" hidden></button>
+        <button id="append" class="primary" aria-describedby="append-cost" hidden></button>
+        <small id="append-cost">可能联网补查并消耗 Codex 额度</small>
       </form>
       <button id="directory">信息源目录</button>
       <button id="task-recent" aria-controls="task" hidden>最近任务详情</button>
@@ -218,8 +225,10 @@
         <progress id="task-meter" aria-label="本次保存进度" hidden></progress>
         <div id="task-info"></div>
         <div id="task-error" role="alert"></div>
+        <button id="task-diagnostic" class="diagnostic-link" hidden>查看诊断摘要</button>
+        <small id="retry-cost" hidden>重试可能消耗 Codex 额度</small>
         <div class="task-actions">
-          <button id="task-retry" hidden>重试</button>
+          <button id="task-retry" aria-describedby="retry-cost" hidden>重试</button>
           <button id="task-stop" hidden>停止</button>
           <button id="task-read" hidden>重新读取</button>
           <button id="task-view" hidden>查看新增内容 →</button>
@@ -234,5 +243,15 @@
     <dialog id="previous" aria-label="原卡"></dialog>
     <dialog id="proof" aria-label="原文依据"></dialog>
   </main>
+  <dialog id="diagnostic" aria-labelledby="diagnostic-title">
+    <h2 id="diagnostic-title">诊断摘要</h2>
+    <p>仅在本机生成，不会自动发送。确认内容后再复制。</p>
+    <textarea id="diagnostic-text" rows="10" aria-label="待复制的诊断摘要" readonly spellcheck="false"></textarea>
+    <p id="diagnostic-result" role="status"></p>
+    <div class="row">
+      <button id="diagnostic-close" type="button">关闭</button>
+      <button id="diagnostic-copy" type="button" autofocus>复制摘要</button>
+    </div>
+  </dialog>
 </body>
 </html>

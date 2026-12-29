@@ -1,5 +1,6 @@
 """收集、筛选、核验和出刊共用同一条路径。网页和命令行只负责提交任务。"""
 
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -103,8 +104,8 @@ class Editor:
         self.seen = set()
         self.touched = False
         self.export_pending = False
-        self.failed_checks = 0
-        self.model_failed = False
+        self.failed_checks = Counter()
+        self.model_failure = None
         self.empty_reason = ""
         self.delta = 0
         self.queries = []
@@ -116,6 +117,7 @@ class Editor:
 
     def read(self):
         task = self.task
+        task.failure_stage = "library"
         with task.transaction() as (db, folder, lib):
             snap = publication.snapshot(db, self.day)
             rows = publication.pool(db, self.day, used=snap["used"])
@@ -174,6 +176,7 @@ class Editor:
 
     def scan(self, queries):
         task = self.task
+        task.failure_stage = "collect"
         task.update(stage="补搜公开来源" if queries else "采集公开来源", message="")
         batch, coverage = collect.fetch(now=task.clock(), cursors=self.cursors,
                                         queries=queries, progress=task.progress, cancelled=task.cancelled,
@@ -190,9 +193,6 @@ class Editor:
             task.job["coverage"] = publication._coverage(task.job["coverage"], coverage)
         self.read()
         task.update(found=len(self.seen))
-        failed = sum(c["status"] == "failed" for c in coverage)
-        if failed:
-            task.warning(f"{failed} 个采集渠道暂不可用，可在来源中查看。")
 
     def _already_seen(self, paper):
         return (artifacts.identify(paper)["event_id"] in self.used
@@ -200,6 +200,7 @@ class Editor:
 
     def verify(self, row):
         task = self.task
+        task.failure_stage = "verify"
         if task.cancelled():
             raise Stopped
         if artifacts.reusable(self.directory, row):
@@ -240,7 +241,7 @@ class Editor:
                     publication.remember(db, self.day, [item], [])
             return item
         except (OSError, ValueError, KeyError, TypeError, TimeoutError):
-            self.failed_checks += 1
+            self.failed_checks["verify"] += 1
             return None
         finally:
             task.update(checked=task.job["checked"] + 1)
@@ -270,17 +271,18 @@ class Editor:
 
     def publish(self, complete):
         task = self.task
+        task.failure_stage = "save"
         entries, cached = [], []
         for item, written in complete:
             try:
                 entry = artifacts.entry(item, written)
             except (KeyError, ValueError, TypeError):
-                self.failed_checks += 1
+                self.failed_checks["write"] += 1
                 continue
             try:
                 publication._validate(entry, self.day)
             except (ValueError, TypeError, KeyError, AttributeError, IndexError):
-                self.failed_checks += 1
+                self.failed_checks["write"] += 1
                 continue
             entries.append(entry)
             cached.append(dict(item, written=written))
@@ -378,6 +380,7 @@ class Editor:
                 task.update(resume_items=remaining_ids(pending))
                 continue
             # 只记录待写的编号与方向。正文、偏好和模型输入不复制到进度里。
+            task.failure_stage = "write"
             task.update(stage=f"{source} · 根据原文写卡", message="", resume_items=remaining_ids(checked + pending))
             writing = dict(self.context, target=len(checked), retry=task.job["attempt"] > 1)
             results = ai.write_cards(checked, writing,
@@ -385,17 +388,18 @@ class Editor:
             _record(task, results)
             cards = {c["event_ids"][0]: c for c in results["cards"] if c.get("event_ids")}
             interrupted = results.get("outcome") == "fallback"
-            if not interrupted:
-                self.failed_checks += len(checked) - len(cards)
+            if not interrupted and len(checked) > len(cards):
+                self.failed_checks["write"] += len(checked) - len(cards)
             if cards:
                 task.update(stage="保存卡片", message="")
                 self.publish([(i, cards[i["event_id"]]) for i in checked if i["event_id"] in cards])
             if interrupted:
-                self.model_failed = True
+                self.model_failure = "write"
                 break
             task.update(resume_items=remaining_ids(pending))
 
     def candidates(self):
+        self.task.failure_stage = "select"
         self.context["target"] = self.task.remaining
         rows = [c for c in self.pool if c["event_id"] not in self.attempted
                 and (self.task.remaining or c["kind"] == "brief")]
@@ -413,7 +417,7 @@ class Editor:
         _record(task, result)
         self.queries = result.get("queries") or self.queries
         if result["outcome"] == "fallback":
-            self.model_failed = True
+            self.model_failure = "select"
         if result.get("reason"):
             self.empty_reason = result["reason"]
         items = []
@@ -422,7 +426,7 @@ class Editor:
             items.append(dict(item, direction=chosen.get("direction") or item["direction"]))
         self.attempted.update(by_id)
         self.compose(items)
-        if task.remaining and not self.model_failed:
+        if task.remaining and not self.model_failure:
             # compose 按剩余缺额依次尝试候补。
             self.compose([by_id[key] for key in result.get("alternates", []) if key in by_id])
         self.read()
@@ -450,12 +454,12 @@ class Editor:
             self.compose([dict(by_id[key], direction=direction) for key, direction in pending if key in by_id],
                          resume=True)
             self.read()
-            if not self.model_failed and self._fulfilled():
+            if not self.model_failure and self._fulfilled():
                 return "done", "已继续完成上次选中的内容。"
-        if self.reset and not self.model_failed:
+        if self.reset and not self.model_failure:
             self.scan(_queries(self.context))
             self.briefs()
-        elif not self.append and not self.model_failed and not pending:
+        elif not self.append and not self.model_failure and not pending:
             covered = task.job["coverage"]
             reuse = (task.job["attempt"] > 1 and task.job["saved"] and covered and
                      not any(c["status"] == "failed" for c in covered) and
@@ -463,25 +467,27 @@ class Editor:
             if not reuse:
                 self.scan([])
                 self.briefs()
-        if not self.model_failed and (self.append or task.job["attempt"] > 1):
+        if not self.model_failure and (self.append or task.job["attempt"] > 1):
             ready = [i for i in self.candidates() if i.get("written")
                      and artifacts.reusable(self.directory, i)]
             if ready and task.remaining:
                 self.compose(ready[:task.remaining])
                 self.read()
-        if not self.model_failed:
+        if not self.model_failure:
             self.select()
         # 在本期仍有其他未选候选时，先用本地资料补缺；一次操作最多一轮联网定向补搜。
-        if task.remaining and not self.model_failed and self.candidates():
+        if task.remaining and not self.model_failure and self.candidates():
             self.select()
-        if task.remaining and not self.model_failed:
+        if task.remaining and not self.model_failure:
             if not self.queries and not self.context["topic"]:
+                task.failure_stage = "select"
                 task.update(stage="拟定补搜词", message="")
                 empty = ai.select([], self.context, progress=task.progress, cancelled=task.cancelled)
                 _record(task, empty)
                 self.queries = empty.get("queries")
-                self.model_failed = empty["outcome"] == "fallback"
-            if not self.model_failed:
+                if empty["outcome"] == "fallback":
+                    self.model_failure = "select"
+            if not self.model_failure:
                 terms = _queries(self.context) if self.context["topic"] else self.queries or _queries(self.context)
                 if terms:
                     self.scan(terms[:3])
@@ -489,14 +495,23 @@ class Editor:
         if task.job["coverage"] and not self.touched and self.original:
             self.publish([])
         if self.failed_checks:
-            task.warning(f"{self.failed_checks} 条原文或正文未通过核验，未刊出。")
+            task.warning(f"{self.failed_checks.total()} 条原文或正文未通过核验，未刊出。")
         if task.cancelled():
             raise Stopped
         if self.draft and self.touched:
             task.update(first_new_card_id=None)
-        outages = [r for r in task.job["coverage"] if r["status"] == "failed"]
-        if self.model_failed and (not self._fulfilled() or not self.delta):
+        coverage = task.job["coverage"]
+        outages = [r for r in coverage if r["status"] == "failed"]
+        missing = {r["channel"] for r in coverage if r["status"] in ("failed", "partial") or r["gaps"]}
+        if missing:
+            task.warning(f"本次有 {len(missing)} 个渠道未查完，详情见来源进度。")
+        if self.model_failure and (not self._fulfilled() or not self.delta):
+            task.failure_stage = self.model_failure
             return "failed", "已保留核实过的资料，重试只补本次缺额。"
+        if self.failed_checks and (task.remaining or self.reset):
+            task.failure_stage = self.failed_checks.most_common(1)[0][0]
+        elif outages:
+            task.failure_stage = "collect"
         if task.remaining and (outages or self.failed_checks):
             return "failed", "部分来源或原文暂不可用，可重试补齐本次缺额。"
         if task.remaining:
@@ -506,22 +521,28 @@ class Editor:
                 return "done", "已按原文保存产品短讯，个人额度请在用量页确认。"
             if self.failed_checks:
                 return "failed", "部分原文未能核实，可重试核对重置消息。"
-            if outages and len(outages) == len(task.job["coverage"]):
-                return "failed", "重置消息来源暂不可用，不代表没有重置。"
+            if outages and len(outages) == len(coverage):
+                return "failed", "重置消息来源暂不可用，暂时无法核实。个人额度请在用量页确认。"
             if self.brief_count >= 3:
                 return "done", "本期已有 3 条产品短讯，可在信息源目录核对其他线索。"
-            return "done", "未找到可新增的重置公告，原文待核的线索可在信息源目录查看。"
+            if missing or not coverage:
+                return "done", "本次未查到可新增的重置公告，仍有渠道暂时无法核实。个人额度请在用量页确认。"
+            return "done", "已查渠道中未发现可新增的重置公告，原文待核的线索可在信息源目录查看。"
         if not self.delta:
-            if outages and len(outages) == len(task.job["coverage"]):
+            if outages and len(outages) == len(coverage):
                 return "failed", "暂时无法连接公开来源，原日报已保留。"
-            return "done", "已检查更新，原有正文保留。可通过追加查看其他候选。"
+            return "done", "已检查今日日报，原有正文保留。可通过追加查看其他候选。"
         return "done", "已准备次日日报。" if self.draft else "内容已保存，可以阅读。"
 
 
 def generate(task):
     editor = Editor(task)
     try:
-        return editor.run()
+        result = editor.run()
+        # 已经失败时保留原环节，收尾导出不改变诊断。
+        if result[0] == "done":
+            task.failure_stage = "export" if editor.export_pending else None
+        return result
     finally:
         # 网页直接读每次提交的版本。整期 HTML 和单篇总结在本次结束时统一导出。
         if editor.export_pending:

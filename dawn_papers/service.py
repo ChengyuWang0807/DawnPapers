@@ -34,10 +34,11 @@ def remaining_cards(target: int, *, saved: int = 0) -> int:
 
 
 class SetupError(Exception):
-    def __init__(self, code, message=None):
+    def __init__(self, code, message=None, *, diagnostic=None):
         self.code = code
         self.status, default = ERRORS[code]
         self.message = message or default
+        self.diagnostic = diagnostic
         super().__init__(self.message)
 
 
@@ -84,10 +85,11 @@ def _feedback_changes(card_id, body):
 
 
 def _issue_with_feedback(db, directory, day):
-    from . import feedback
+    from . import catalog, feedback
 
     issue = reading.read_issue(db, directory, day)
     if issue is not None:
+        issue["coverage"] = catalog.day_coverage(db, day, issue.get("coverage", []))
         feedback.attach_unread(db, issue["cards"])
         values = feedback.read_feedback(db, [card["card_id"] for card in issue["cards"]])
         if values:

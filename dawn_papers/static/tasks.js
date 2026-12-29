@@ -1,3 +1,5 @@
+import { setDiagnostic } from "./diagnostics.js";
+
 // 状态查询不会启动任务。仅按钮操作提交写请求，同次未确认的请求沿用原编号。
 const clock = new Intl.DateTimeFormat("zh-CN", {
   timeZone:"Asia/Shanghai", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",
@@ -15,7 +17,7 @@ export function coverageLabel(item) {
     item.message].filter(Boolean).join(" · ");
 }
 
-export function taskPanel({request, epoch, settings, displayed, sync, view, stale, prepared, readToday, warn}) {
+export function taskPanel({request, epoch, settings, displayed, sync, view, stale, prepared, readToday, warn, reportCoverage}) {
   const $ = id => document.getElementById(id);
   const scope = "?epoch=" + encodeURIComponent(epoch);
   const panel = $("task"), toggle = $("task-toggle"), meter = $("task-meter");
@@ -75,13 +77,16 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
   function redraw() {
     const daily = displayed();
     const current = state && daily?.day === state.today;
+    reportCoverage?.(daily, job, state?.today);
     update.hidden = !state || !daily || (paused() && !hasDraft());
     update.textContent = hasDraft() ? "阅读今日预备稿" :
-      current ? "检查更新" : state?.revision ? "检查今日更新" : "生成今日日报";
+      current || state?.revision ? "更新今日日报" : "生成今日日报";
+    $("daily-cost").hidden = update.hidden || hasDraft();
     update.title = state ? "日报内容 · " + state.today + (state.prepared ? " · 已预备 " + state.prepared + " 条" : "") : "";
     const needsTopic = paused() && !state?.revision && !hasDraft();
     create.hidden = !state || daily !== null || needsTopic;
     create.textContent = state?.revision || hasDraft() ? "读取今日日报" : "生成今日日报";
+    $("generate-hint").hidden = !!state?.revision || !!hasDraft();
     append.hidden = form.hidden = !current && !(state && daily !== undefined && needsTopic);
     $("topic-required").hidden = !paused();
     caption();
@@ -91,6 +96,10 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     $("task-refresh").disabled = busy;
     recent.hidden = expired || blocked || !dismissed || !job;
     panel.hidden = expired || dismissed || !(job || busy || blocked);
+    if (!blocked || expired || dismissed) {
+      const failed = !panel.hidden && !busy && (job?.status === "failed" || waiting());
+      setDiagnostic("task", failed ? {job} : null);
+    }
     toggle.setAttribute("aria-expanded", String(!compact));
     $("task-body").hidden = compact;
     if (panel.hidden) return;
@@ -168,6 +177,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     $("task-stop").hidden = !active();
     $("task-stop").textContent = waiting() ? "停止等待" : "停止";
     $("task-retry").hidden = !retry;
+    $("retry-cost").hidden = !retry || blocked;
     $("task-retry").textContent = waiting() ? "立即重试" : "手动重试";
     $("task-read").hidden = !blocked;
     $("task-view").hidden = job?.draft || !job?.first_new_card_id;
@@ -204,13 +214,14 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
     timer = setTimeout(() => read(running()), midnight > 0 ? Math.min(delay, midnight + 100) : delay);
   }
 
-  function fail(error) {
+  function fail(error, action = "read") {
     if (error.code === "stale_library") {
       disable();
       stale(error);
       return;
     }
     blocked = true;
+    setDiagnostic("task", {error, action});
     compact = dismissed = false;
     $("task-error").textContent = error.status ? error.message :
       "未收到结果。请确认本机服务仍在运行，重新读取任务状态。";
@@ -347,7 +358,7 @@ export function taskPanel({request, epoch, settings, displayed, sync, view, stal
         topic.disabled = false;
         topic.setCustomValidity(error.message);
         topic.reportValidity();
-      } else fail(error);
+      } else fail(error, "submit");
     } finally {
       busy = false;
       redraw();

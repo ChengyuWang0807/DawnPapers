@@ -43,6 +43,9 @@ def page(folder, scenario, *, startup="", query="?settings=1"):
     script = script.replace('import { scheduleEditor } from "./schedule.js";',
                             (STATIC / "schedule.js").read_text(encoding="utf-8"))
     script = script.replace('import { openReader } from "./reader.js";', reader)
+    script = script.replace('import { setDiagnostic } from "./diagnostics.js";', "")
+    script = (STATIC / "diagnostics.js").read_text(encoding="utf-8") + "\n" + script.replace(
+        'import { setDiagnosticVersion } from "./diagnostics.js";', "")
     for name in ("setup.css", "reader.css", "library.css", "masthead.png", "sunrise.png"):
         shutil.copyfile(STATIC / name, folder / name)
     harness = f"""<script>

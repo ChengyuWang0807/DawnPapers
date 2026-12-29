@@ -1,3 +1,5 @@
+import { setDiagnostic } from "./diagnostics.js";
+
 // 仅当正式版页面打开并完成首次设置后检查。多页面和重新启动共用服务端的检查时间。
 export function programUpdates(request, initial, installBlock) {
   const get = id => document.getElementById(id);
@@ -48,6 +50,9 @@ export function programUpdates(request, initial, installBlock) {
       (!state.download ? "暂未找到对应的 Windows 安装包。" :
         state.can_install ? "可以更新到 " + version + "。" : "可查看更新说明或手动下载。");
     const last = outcome();
+    const installFailed = ["rolled_back","failed"].includes(state.install?.stage);
+    const action = errors[state.status] ? "check" : installFailed ? "install" : null;
+    setDiagnostic("version", action ? {action, updates:state} : null);
     result.textContent = errors[state.status] ? errors[state.status] + found : last || (message + found);
     get("version-time").textContent = state.checked
       ? "上次检查 " + new Date(state.checked * 1000).toLocaleString("zh-CN", {hour12: false}) : "";
@@ -72,15 +77,17 @@ export function programUpdates(request, initial, installBlock) {
     if (check.disabled) return;
     clearTimeout(timer);
     box.disabled = check.disabled = true;
+    setDiagnostic("version", null);
     guard();
     if (body.action) result.textContent = "正在检查 GitHub 正式版…";
     try {
       state = await request("/updates", "POST", body);
       show();
       schedule(state.wait);
-    } catch {
+    } catch (error) {
       show();
       result.textContent = body.action ? "未能完成检查，请稍后重新打开朝闻道。" : "设置未确认，请刷新页面核对。";
+      setDiagnostic("version", {action:body.action || "preference", error, updates:state});
       schedule(6 * 3600);
     } finally {
       box.disabled = check.disabled = false;
@@ -99,6 +106,7 @@ export function programUpdates(request, initial, installBlock) {
   // 安装只提交一次。服务切换期间只读状态，不能把断连或端口恢复当作成功。
   async function follow(version, submit = false) {
     target = version;
+    setDiagnostic("version", null);
     lock(true);
     panel.open = true;
     result.textContent = submit ? "正在提交更新请求…" : "正在确认更新状态…";
@@ -108,7 +116,7 @@ export function programUpdates(request, initial, installBlock) {
       try {
         snapshot = await request("/updates", "POST", {action:"install", target});
       } catch (error) {
-        if (error.status) return finish(error.message);
+        if (error.status) return finish(error.message, error);
       }
     }
     let deadline = Date.now() + 90000;
@@ -145,12 +153,14 @@ export function programUpdates(request, initial, installBlock) {
     panel.open = true;
     result.textContent = "尚未确认更新结果。请重新连接，或重新打开朝闻道查看当前版本。";
     resume.hidden = false;
+    setDiagnostic("version", {action:"install", updates:{install:{target}}});
   }
 
-  function finish(message) {
+  function finish(message, error) {
     target = "";
     lock(false);
     show();
+    if (error) setDiagnostic("version", {action:"install", updates:state, error});
     result.textContent = message;
     schedule(state.wait);
   }

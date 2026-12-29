@@ -37,7 +37,10 @@ def choose_directory():
 
 
 def _error(error):
-    return JSONResponse({"code": error.code, "message": error.message}, status_code=error.status)
+    body = {"code": error.code, "message": error.message}
+    if error.diagnostic:
+        body["diagnostic"] = error.diagnostic
+    return JSONResponse(body, status_code=error.status)
 
 
 def _allowed(request, token):

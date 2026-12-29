@@ -79,6 +79,41 @@ class UpdateUITests(unittest.TestCase):
           window.setTimeout = (fn,ms,...args) => ms===1500 ? (nextPoll=fn) : timer(fn,ms,...args);
         """)
 
+    def test_program_diagnostics(self):
+        self.run_page("""
+          const link=$("version-diagnostic"), summary=$("diagnostic-text");
+          assert(link.hidden && $("version-check").innerText==="检查程序版本" &&
+                 $("version-cost").innerText.includes("不消耗 Codex 额度"), "版本检查和安装分离");
+          const failed=step("failed","secret");
+          failed.install.failure_stage="verifying";
+          responses.push(failed);
+          installButton().click(); await wait(); link.click();
+          assert(summary.value.includes("校验安装包") && summary.value.includes("1.0.5") &&
+                 summary.value.includes("1.0.6") && !summary.value.includes("secret") &&
+                 !summary.value.includes("example.org"), "安装阶段及目标版本，不复制日志或下载链接");
+          $("diagnostic-close").click();
+          responses.push({...info,status:"limit"});
+          $("version-check").click(); await wait(); link.click();
+          assert(summary.value.includes("访问频率受限") && !summary.value.includes("校验安装包"),"版本检查错误");
+          $("diagnostic-close").click();
+          responses.push(info);
+          $("version-check").click(); await wait();
+          assert(link.hidden && calls.filter(c=>c.data?.action==="install").length===1, "恢复后隐藏，不重新安装");
+        """)
+
+    def test_rollback_diagnostic_on_reopen(self):
+        self.run_page("""
+          $("version-diagnostic").click();
+          const result=$("diagnostic-text").value;
+          assert(result.includes("已回退") && result.includes("切换版本及重启") &&
+                 result.includes("目标版本 1.0.6") && !result.includes("secret") &&
+                 calls.every(c=>c.method==="GET"),"明确回退并只读显示");
+        """, """
+          const restored=step("rolled_back","secret");
+          restored.install.failure_stage="restarting";
+          responses[0].updates=restored;
+        """)
+
     def test_lost_reply_and_version_mismatch(self):
         self.run_page("""
           responses.push("timeout",done,{...sample.ready,updates:{...done,current:"1.0.5"}});

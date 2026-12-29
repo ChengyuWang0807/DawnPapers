@@ -43,8 +43,18 @@ def _lead_date(item):
     return ""
 
 
-def sources(db, directory, day):
+def day_coverage(db, day, published):
+    """只叠加目标期最新任务的扫描结果，不改动已刊记录。"""
     from . import jobs, publication
+
+    job = jobs._load(db, day=day)
+    if not job or not job.get("coverage"):
+        return published
+    return publication._coverage(published, job["coverage"])
+
+
+def sources(db, directory, day):
+    from . import publication
 
     entries, coverage, leads = {}, [], []
 
@@ -67,10 +77,9 @@ def sources(db, directory, day):
             if date == day:
                 record["channels"].update(card.get("discovered_via", []))
         if date == day:
-            coverage = issue["coverage"]
+            coverage = issue.get("coverage", [])
 
-    job = jobs._load(db, day=day)
-    coverage = publication._coverage(coverage, (job or {}).get("coverage", []))
+    coverage = day_coverage(db, day, coverage)
     priorities = ["unknown", "empty", "unchanged", "complete", "partial", "failed"]
     for row in coverage:
         record = entry(row.get("source_id") or row["channel"])

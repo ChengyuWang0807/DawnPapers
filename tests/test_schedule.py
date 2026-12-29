@@ -372,6 +372,8 @@ class ScheduleHandoffTests(TempLibrary):
         with self.assertRaises(service.SetupError) as caught:
             self.change()
         self.assertIn("0x80070005", caught.exception.message)
+        self.assertEqual(caught.exception.diagnostic, dict(result="restored", enabled=False,
+                                                           stage="put", windows_code="0x80070005"))
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.manager.bootstrap()["settings"]["reading_time"], "06:30")
         self.assertTrue(self.change()["synced"])

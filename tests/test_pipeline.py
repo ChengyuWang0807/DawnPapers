@@ -291,6 +291,7 @@ class PipelineTests(TempLibrary):
         self.fetcher.return_value = ([], [report("failed")])
         job = self.append()
         self.assertEqual((job["saved"], job["target"], job["status"]), (2, 5, "failed"))
+        self.assertEqual(job["failure_stage"], "collect")
         self.fetcher.return_value = (batch(9, "补充"), [report()])
         result = self.control(job["job_id"])
         self.assertEqual((result["saved"], result["target"], result["status"]), (5, 5, "done"))
@@ -331,6 +332,7 @@ class PipelineTests(TempLibrary):
         revision = self.issue()["revision"]
         updated = self.manager.submit(self.request("check", revision=revision), wait=True)
         self.assertEqual(updated["target"], 0)
+        self.assertIn("已检查今日日报", updated["reason"])
         self.assertNotIn("published_revision", updated)
         self.assertEqual(len(self.issue()["cards"]), 15)
 
@@ -347,6 +349,7 @@ class PipelineTests(TempLibrary):
         self.model.side_effect = small
         result = self.generate(batch(13, material="paper"))
         self.assertEqual(result["status"], "failed")
+        self.assertEqual((result["stage"], result["failure_stage"]), ("未全部完成", "write"))
         self.assertEqual(result["saved"], written_batches[0])
         self.assertEqual(written_batches, [1, 1])
         self.assertEqual(result["published_revision"], self.issue()["revision"])
@@ -361,6 +364,7 @@ class PipelineTests(TempLibrary):
         self.fetcher.assert_not_called()
         self.assertTrue(all("target" not in json.loads(c.args[0].splitlines()[-1])
                             for c in self.model.call_args_list))
+        self.assertNotIn("failure_stage", saved)
         self.assertEqual((saved["saved"], saved["pdf_count"]), (10, 10))
         self.assertEqual(saved["published_revision"], result["published_revision"] + 9)
         self.assertEqual(self.model.call_count, 9)
@@ -381,9 +385,16 @@ class PipelineTests(TempLibrary):
         result = self.generate(batch(30))
         self.assertEqual((result["status"], result["saved"]), ("done", 10))
         self.assertTrue(rejected)
+        self.assertNotIn("failure_stage", result)
         self.assertTrue(any("输出不合格" in text for text in result["warnings"]))
         for card in self.issue()["cards"]:
             self.assertNotIn(card["event_ids"][0], rejected)
+
+    def test_rejected_cards_with_source_outage_report_write(self):
+        self.fetcher.return_value = (batch(3), [report("failed")])
+        with patch.object(pipeline.ai, "write_cards", return_value={"cards": []}):
+            result = self.manager.submit(self.request(), wait=True)
+        self.assertEqual((result["status"], result["failure_stage"]), ("failed", "write"))
 
     def test_interrupted_verification_keeps_next_batch_without_reselection(self):
         self.save(write_one_by_one=True)
@@ -427,6 +438,7 @@ class PipelineTests(TempLibrary):
         result = self.generate(batch(22))
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["saved"], 0)
+        self.assertEqual(result["failure_stage"], "select")
         self.assertTrue(any("找不到 Codex CLI" in w for w in result["warnings"]))
         self.assertNotIn("登录", result["reason"])
         self.assertFalse(self.manager.bootstrap()["issue_days"])
@@ -478,8 +490,25 @@ class PipelineTests(TempLibrary):
         self.model.assert_not_called()
         self.assertEqual(self.fetcher.call_count, 1)
         self.assertEqual(result["saved"] + result["briefs"], 0)
-        self.assertIn("重置", result["reason"])
+        self.assertIn("已查渠道中未发现", result["reason"])
         self.assertEqual(len(self.issue()["cards"]), 10)
+
+    def test_reset_channel_gaps_are_not_absence_of_announcements(self):
+        self.generate(batch(10))
+        self.model.reset_mock()
+        first = report("failed")
+        span = ["2026-07-12T07:00:00+08:00", "2026-07-12T08:00:00+08:00"]
+        second = dict(first, requested=span, gaps=[span])
+        self.fetcher.return_value = ([], [first, second])
+        result = self.append(topic="Gemini额度重置")
+        self.assertEqual((result["status"], result["failure_stage"]), ("failed", "collect"))
+        self.assertIn("暂时无法核实", result["reason"])
+        self.assertIn("本次有 1 个渠道未查完，详情见来源进度。", result["warnings"])
+        self.fetcher.return_value = ([], [dict(first, status="partial"), dict(report(), channel="其他")])
+        retry = self.control(result["job_id"])
+        self.assertIn("暂时无法核实", retry["reason"])
+        self.assertEqual(retry["status"], "done")
+        self.model.assert_not_called()
 
     def test_one_off_topic_crosses_switch_and_does_not_persist(self):
         self.generate(batch(12))
@@ -495,6 +524,7 @@ class PipelineTests(TempLibrary):
         result = self.generate(batch(3, material="paper"))
         self.assertFalse(self.manager.bootstrap()["issue_days"])
         self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["failure_stage"], "verify")
         self.assertFalse(list(self.folder.rglob("*.pdf")))
 
     def test_bad_candidate_does_not_poison_the_batch(self):
@@ -673,6 +703,22 @@ class PipelineTests(TempLibrary):
             self.assertEqual(result["saved"], int(version == "v2"))
         self.assertEqual(self.issue()["cards"][0]["version"], "v2")
 
+    def test_save_exception_and_retry_clear_old_failure_stage(self):
+        with patch.object(publication, "publish", side_effect=RuntimeError("详情不外传")):
+            failed = self.generate(batch(10))
+        self.assertEqual(failed["failure_stage"], "save")
+
+        before_retry = []
+        def check_retry(task):
+            before_retry.append("failure_stage" in task.job)
+            return pipeline.generate(task)
+
+        self.manager.worker = check_retry
+        with patch.object(publication, "snapshot", side_effect=RuntimeError):
+            retried = self.control(failed["job_id"])
+        self.assertEqual(before_retry, [False])
+        self.assertEqual(retried["failure_stage"], "library")
+
     def test_retry_after_commit_before_export_has_no_extra_model_or_fetch(self):
         self.save(initial_limit=1)
         self.generate(batch(10))
@@ -681,6 +727,7 @@ class PipelineTests(TempLibrary):
         with patch.object(self.manager, "export", side_effect=RuntimeError("意外中断")):
             failed = self.append(count=2)
         self.assertEqual((failed["status"], failed["saved"]), ("failed", 2))
+        self.assertEqual(failed["failure_stage"], "export")
         self.assertEqual(path.read_bytes(), old)
         calls = (self.model.call_count, self.fetcher.call_count)
         result = self.control(failed["job_id"])

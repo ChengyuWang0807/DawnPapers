@@ -50,7 +50,8 @@ class TaskTests(unittest.TestCase):
         self.run_reader("""
           assert(taskCalls.length===1 && lastTask().path==="/tasks?epoch=e1" && !document.querySelector("article"),
                  "进入空库只读状态");
-          assert(!$("generate").hidden && $("append").hidden,"仅可生成");
+          assert(!$("generate").hidden && $("append").hidden && !$("generate-hint").hidden &&
+                 $("generate-hint").innerText.includes("Codex"),"仅可生成，提示用量");
           const run = {...job,action:"generate",target:10};
           const result = {...done,action:"generate",first_new_card_id:"k-p"};
           taskReplies.push(run,result,{...state,job:result});
@@ -580,16 +581,45 @@ class TaskTests(unittest.TestCase):
     def test_failed_read_and_unknown_submission(self):
         self.run_reader("""
           assert($("stories").children.length===3 && !$("task-refresh").hidden,"任务读取失败不影响阅读");
+          $("task-diagnostic").click();
+          assert($("diagnostic-text").value.includes("读取状态失败") &&
+                 $("diagnostic-text").value.includes("请求超时"),"读取超时可定位");
+          $("diagnostic-close").click();
           taskReplies.push(state); responses.push(ready,sample.issue);
           $("task-refresh").click(); await settle();
+          assert($("task-diagnostic").hidden,"重新读取成功后移除旧结果");
           taskReplies.push("timeout"); $("append").click(); await settle();
           const first=lastTask();
           assert(!$("task-read").hidden && $("append").disabled, "响应丢失先读取");
+          $("task-diagnostic").click();
+          assert($("diagnostic-text").value.includes("提交结果待确认"), "无法确认时不认定任务失败");
+          $("diagnostic-close").click();
           taskReplies.push(state); responses.push(ready,sample.issue);
           $("task-read").click(); await settle();
           taskReplies.push(job); $("append").click(); await settle();
           assert(lastTask().data.request_id===first.data.request_id,"未确认请求只手工重放原编号");
         """, 'taskReplies.push("timeout");')
+
+    def test_updating_today_keeps_visible_past_issue(self):
+        self.run_reader("""
+          await click("older",past);
+          const article=find("#stories article"), check=$("check-update");
+          assert(check.innerText==="更新今日日报" && !$("daily-cost").hidden && $("append").hidden,
+                 "往期只提示更新今天");
+          taskReplies.push({...done,action:"generate"},{...state,revision:2,job:{...done,action:"generate"}});
+          responses.push(ready);
+          check.click(); await settle();
+          const posts=taskCalls.filter(c=>c.method==="POST");
+          assert(posts.length===1 && posts[0].path==="/tasks" && posts[0].data.day===day &&
+                 posts[0].data.revision===1 && posts[0].data.action==="generate","只生成今天的内容");
+          assert($("days").value===past.day && article.isConnected && !$("coverage-gaps").hidden &&
+                 $("coverage-gaps").textContent==="2 个渠道未查完", "往期正文、位置及渠道不被今日任务覆盖");
+        ""","""
+          const past={...sample.issue,day:"2026-12-25",revision:8,
+            coverage:[{channel:"甲",status:"failed"},{channel:"乙",status:"partial"}]};
+          ready.issue_days.push(past.day);
+          taskReplies.push(state);
+        """)
 
     def test_history_directory_and_storage(self):
         self.run_reader("""
@@ -685,7 +715,9 @@ class TaskTests(unittest.TestCase):
           await nextCheck(); await settle();
           assert($("days").value===day && $("append").hidden && $("sources").value==="X" &&
                  original.isConnected && last().path==="/bootstrap","跨日只读状态，不切走往期");
-          assert(!$("newer").disabled && $("days").options[0].value===tomorrow,"能选择今日预备稿");
+          assert(!$("newer").disabled && $("days").options[0].value===tomorrow &&
+                 $("check-update").innerText==="阅读今日预备稿" && $("daily-cost").hidden,
+                 "能选择今日预备稿，阅读不提示消耗额度");
           await click("newer",{...sample.issue,day:tomorrow});
           assert($("days").value===tomorrow && !$("append").hidden && taskCalls.every(c=>c.method==="GET"),
                  "只有显式阅读才发布，不启动生成任务");
@@ -869,6 +901,10 @@ class TaskTests(unittest.TestCase):
           scheduleResult="timeout";
           await click("install-plan");
           assert(!$("schedule-check").hidden && $("schedule-note").innerText.includes("未确认"),"未宣称成功");
+          $("schedule-diagnostic").click();
+          assert($("diagnostic-text").value.includes("状态待确认") && $("diagnostic-text").value.includes("请求超时"),
+                 "丢失回执不能断言开启或停止成功");
+          $("diagnostic-close").click();
           scheduleResult={...plan,enabled:true,synced:true};
           await click("schedule-check");
           assert(scheduleCalls.at(-1).method==="GET" && !$("remove-plan").disabled &&
@@ -888,16 +924,68 @@ class TaskTests(unittest.TestCase):
           await settle();
           const plan = scheduleResult;
           const message = "写入计划被拒绝，请检查当前账户的任务计划权限（0x80070005）。本机尚未开启，已确认没有留下计划。";
-          scheduleResult = {code:"unavailable",message};
+          scheduleResult = {code:"unavailable",message,diagnostic:{stage:"put",result:"restored",enabled:false,
+            windows_code:"0x80070005",path:"secret",raw:"S-1-5-21-123",token:sessionToken}};
           await click("install-plan");
           assert($("schedule-note").innerText === message && !$("schedule-check").hidden, "显示系统拒绝和结果");
           assert($("reading_time").value === "06:30" && $("install-plan").hidden, "保留目标时间，先检查再尝试");
           assert(document.documentElement.scrollWidth<=innerWidth, "窄屏能看到故障说明");
+          input("reading_time","08:20");
+          $("schedule-diagnostic").click();
+          const text=$("diagnostic-text").value;
+          assert(text.includes("06:30") && !text.includes("08:20") && text.includes("未启用") &&
+                 text.includes("写入计划") && text.includes("0x80070005") && text.includes("HTTP 503") &&
+                 !text.includes("secret") && !text.includes(sessionToken) && !text.includes(message) &&
+                 !text.includes("S-1-5"), "仅保存时的已知字段，无原消息和私密字段");
+          $("diagnostic-close").click();
+          input("reading_time","06:30");
           scheduleResult = plan;
           await click("schedule-check");
+          assert($("schedule-diagnostic").hidden && !$("diagnostic").open, "回查成功后不保留失败入口");
           assert(scheduleCalls.at(-1).method === "GET" && !$("install-plan").disabled, "只读回查");
           assert(scheduleCalls.filter(c=>c.method==="POST").length === 1, "没有重放启用请求");
         """,startup=START + 'responses.splice(1);scheduleResult.official=true;ready.settings.reading_time="06:30";',width=375)
+
+    def test_task_diagnostic_clipboard_and_retry(self):
+        self.run_reader("""
+          const note=$("diagnostic-text"), preview=$("diagnostic");
+          assert(!$("daily-cost").hidden && $("check-update").innerText==="更新今日日报" &&
+                 !$("retry-cost").hidden && $("append-cost").innerText.includes("Codex"),"内容和费用");
+          $("task-diagnostic").click();
+          assert(preview.open && note.readOnly && !copies.length && note.value.includes("已保存普通卡 1 / 7") &&
+                 note.value.includes("阶段 写卡") && note.value.includes(day) && !note.value.includes("secret") &&
+                 !note.value.includes(sessionToken) && !note.value.includes("https://"), "仅预览固定字段");
+          $("diagnostic-copy").click(); await settle();
+          assert(copies.length===1 && copies[0]===note.value && calls.length===2 && taskCalls.length===1,
+                 "仅复制已预览内容，不发请求");
+          deny=true;
+          $("diagnostic-copy").click(); await settle();
+          assert(copies.length===1 && $("diagnostic-result").innerText.includes("Ctrl+C") &&
+                 note.selectionStart===0 && note.selectionEnd===note.value.length, "无剪贴板权限可手动复制");
+          const refreshTask=async next=>{
+            taskReplies.push({...state,job:next});
+            document.dispatchEvent(new Event("visibilitychange")); await settle();
+          };
+          await refreshTask(failure);
+          assert(preview.open, "同一任务定期回读不关闭预览");
+          await refreshTask({...failure,attempt:2,failure_stage:"secret"});
+          assert(!preview.open && !note.value, "同一编号再次尝试不能复制上次失败信息");
+          $("task-diagnostic").click();
+          assert(note.value.includes("第 2 次尝试") && !note.value.includes("写卡") && !note.value.includes("secret"),
+                 "不明阶段不进入摘要");
+          await refreshTask(done);
+          assert(!preview.open && $("task-diagnostic").hidden && $("retry-cost").hidden, "完成后清理诊断");
+        """, """
+          const failure={...job,attempt:1,status:"failed",saved:1,job_id:"secret",failure_stage:"write",
+             reason:"https://example.org/secret",stage:"secret",warnings:[sessionToken],topic:"secret"};
+          taskReplies.push({...state,job:failure});
+          const copies=[];
+          let deny=false;
+          Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>{
+            if (deny) throw Error("denied");
+            copies.push(value);
+          }}});
+        """,width=375)
 
     def test_prepared_day_on_first_read_and_dedup(self):
         setup = """
@@ -907,7 +995,7 @@ class TaskTests(unittest.TestCase):
         self.run_reader("""
           assert(calls[1].path==="/issues/2026-12-27?epoch=e1" && $("days").value===prepared.prepared_day,
                  "读取今日预备稿");
-          assert(!$("append").hidden && $("check-update").textContent==="检查更新" &&
+          assert(!$("append").hidden && $("check-update").textContent==="更新今日日报" &&
             taskCalls.length===1 && lastTask().method==="GET","读取后可追加，无自动生成请求");
         """,setup + 'responses.splice(0,2,prepared,{...sample.issue,day:prepared.prepared_day});')
         self.run_reader("""

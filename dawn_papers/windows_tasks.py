@@ -95,18 +95,31 @@ class _TaskError(OSError):
         self.code = code & 0xFFFFFFFF
 
 
-def _failure(exc, stage):
+def _details(exc, stage):
+    """与显示文案分开保留系统返回的阶段和数字，不记录异常原文。"""
     if isinstance(exc, _TaskError):
         stage = exc.stage
+    info = {"stage": stage} if stage in ("read", "put", "remove", "verify", "build") else {}
+    code = exc.code if isinstance(exc, _TaskError) else getattr(exc, "winerror", None)
+    if type(code) is int:
+        info["windows_code"] = f"0x{code & 0xFFFFFFFF:08X}"
+    if isinstance(exc, subprocess.TimeoutExpired):
+        info["timeout"] = True
+    return info
+
+
+def _failure(exc, stage):
+    info = _details(exc, stage)
+    stage = info.get("stage")
     action = {"read": "读取计划", "put": "写入计划", "remove": "移除计划",
               "verify": "回读计划", "build": "生成计划"}.get(stage, "操作计划")
-    if isinstance(exc, subprocess.TimeoutExpired):
+    if info.get("timeout"):
         return action + "超时，请稍后重新检查"
-    code = exc.code if isinstance(exc, _TaskError) else getattr(exc, "winerror", None)
-    suffix = f"（0x{code & 0xFFFFFFFF:08X}）" if isinstance(code, int) else ""
-    if isinstance(exc, PermissionError) or code in (5, 0x80070005):
+    code = info.get("windows_code")
+    suffix = f"（{code}）" if code else ""
+    if isinstance(exc, PermissionError) or code in ("0x00000005", "0x80070005"):
         return action + "被拒绝，请检查当前账户的任务计划权限" + suffix
-    if code in (0x80041315, 0x80041322, 0x80041323, 0x800706BA):
+    if code in ("0x80041315", "0x80041322", "0x80041323", "0x800706BA"):
         return action + "失败，请检查 Windows 任务计划服务" + suffix
     if isinstance(exc, (ET.ParseError, ValueError, TypeError, KeyError)) and stage == "verify":
         return "回读计划失败，系统返回的定义或时间格式异常"
@@ -294,7 +307,7 @@ def status(config_dir, *, previous=None):
     try:
         return _describe(name, _execute(dict(op="read", name=name)), _targets(previous))
     except _FAILURES as exc:
-        return _state("error", _failure(exc, "read") + "。")
+        return _state("error", _failure(exc, "read") + "。") | _details(exc, "read")
 
 
 def _replace(name, old, xml):
@@ -357,12 +370,12 @@ def _change(config_dir, build, targets, commit):
         stage = "verify"
         unchanged = prior["ok"] and _observed(old) == expected
     except _FAILURES as exc:
-        return _state("error", _failure(exc, stage) + "，未修改计划。")
+        return _state("error", _failure(exc, stage) + "，未修改计划。") | _details(exc, stage)
 
     current, actual = None, prior
     if not unchanged:
         stage = "put" if desired else "remove"
-        rejected = False
+        rejected, details = False, {"stage": "verify"}
         try:
             current = _replace(name, old, desired)
             if current.get("changed") or current["sid"] != old["sid"]:
@@ -374,9 +387,10 @@ def _change(config_dir, build, targets, commit):
             reason = _mismatch(current, actual, expected)
         except _FAILURES as exc:
             reason = _failure(exc, stage)
+            details = _details(exc, stage)
             rejected = isinstance(exc, PermissionError) or (isinstance(exc, _TaskError) and exc.stage != "verify")
         if reason:
-            return _restore(name, targets, old, current, expected, reason, rejected=rejected)
+            return _restore(name, targets, old, current, expected, reason, rejected=rejected) | details
     if commit:
         try:
             commit()

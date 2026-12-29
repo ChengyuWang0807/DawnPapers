@@ -111,6 +111,7 @@ class UpdateEndpointTests(unittest.TestCase):
                 sleep(.02)
         r = self.read()
         self.assertEqual(r["updates"]["install"]["stage"], "failed")
+        self.assertEqual(r["updates"]["install"]["failure_stage"], "downloading")
         self.assertTrue(r["updates"]["can_install"])
         self.assertEqual(r["library_epoch"], self.epoch)
         self.assertEqual(self.download.call_count, 1)
@@ -123,7 +124,12 @@ class UpdateEndpointTests(unittest.TestCase):
                             ("done 1.0.5 1.0.6", "idle"), ("done 1.0.2 1.0.3", "idle"),
                             ("untrusted stuff", "idle")]:
             result.write_text(data)
-            self.assertEqual(self.progress()["install"]["stage"], stage)
+            install = self.progress()["install"]
+            self.assertEqual(install["stage"], stage)
+            self.assertEqual(install.get("failure_stage"), "restarting" if stage in ("rolled_back", "failed") else None)
+        with patch.object(upgrader, "is_switching", return_value=True):
+            result.write_text("restarting 1.0.5 1.0.6")
+            self.assertNotIn("failure_stage", self.progress()["install"])
         self.versions.current = "1.0.6"
         result.write_text("done 1.0.5 1.0.6")
         self.assertEqual(self.progress()["install"]["stage"], "done")

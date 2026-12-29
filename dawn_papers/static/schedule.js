@@ -1,3 +1,5 @@
+import { setDiagnostic } from "./diagnostics.js";
+
 // 本库偏好随设置一起保存。只有明确点击本机开启、同步或停止才更改系统任务。
 export function scheduleEditor(request, run, timeLabel, refresh) {
   const $ = id => document.getElementById(id);
@@ -79,15 +81,25 @@ export function scheduleEditor(request, run, timeLabel, refresh) {
 
   async function send(action) {
     const current = epoch, id = ++revision;
-    const result = action
-      ? await request("/schedule", "POST", {library_epoch:current, action})
-      : await request("/schedule?epoch=" + encodeURIComponent(current));
-    if (epoch !== current || revision !== id) return;
-    if (typeof result?.official !== "boolean" || typeof result.enabled !== "boolean" ||
-        typeof result.synced !== "boolean") throw Error();
-    plan = result;
-    failed = result.available === false ? result.status : "";
-    fill(result.advanced);
+    setDiagnostic("schedule", null);
+    try {
+      const result = action
+        ? await request("/schedule", "POST", {library_epoch:current, action})
+        : await request("/schedule?epoch=" + encodeURIComponent(current));
+      if (epoch !== current || revision !== id) return;
+      if (typeof result?.official !== "boolean" || typeof result.enabled !== "boolean" ||
+          typeof result.synced !== "boolean") throw Error();
+      plan = result;
+      failed = result.available === false ? result.status || "暂时无法确认自动生成状态。" : "";
+      if (failed) setDiagnostic("schedule", {plan, action, reading:baseline});
+      fill(result.advanced);
+    } catch (error) {
+      if (epoch !== current || revision !== id) return;
+      failed = error.status ? error.message : action
+        ? "尚未确认操作结果，请重新检查本机状态。"
+        : "暂时无法确认自动生成状态，请重新检查。";
+      if (error.code !== "stale_library") setDiagnostic("schedule", {action, error, reading:baseline});
+    }
   }
 
   function reset(current) {
@@ -96,25 +108,16 @@ export function scheduleEditor(request, run, timeLabel, refresh) {
     active = !!epoch;
     plan = null;
     failed = "";
+    setDiagnostic("schedule", null);
     panel.open = false;
     $("schedule-controls").hidden = !active;
     if (!active) return;
-    const pending = send();
-    const id = revision;
-    pending.catch(() => {
-      if (revision === id) failed = "暂时无法确认自动生成状态，请重新检查。";
-    }).finally(refresh);
+    send().finally(refresh);
   }
 
   function perform(action) {
     if (!active || (action && !plan?.official)) return;
-    return run("正在核对本机状态…", async () => {
-      try {
-        await send(action);
-      } catch (error) {
-        failed = error.status ? error.message : "尚未确认操作结果，请重新检查。";
-      }
-    });
+    return run("正在核对本机状态…", () => send(action));
   }
 
   $("schedule-help").onclick = event => {
