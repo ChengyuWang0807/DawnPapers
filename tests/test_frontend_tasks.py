@@ -883,6 +883,22 @@ class TaskTests(unittest.TestCase):
                  scheduleCalls.length===3,"取消切换保留原库时间草稿");
         """,startup=START + "responses.splice(1);scheduleResult.official=true;")
 
+    def test_first_enable_error_keeps_0630_and_recheck_only_reads(self):
+        self.exercise("""
+          await settle();
+          const plan = scheduleResult;
+          const message = "写入计划被拒绝，请检查当前账户的任务计划权限（0x80070005）。本机尚未开启，已确认没有留下计划。";
+          scheduleResult = {code:"unavailable",message};
+          await click("install-plan");
+          assert($("schedule-note").innerText === message && !$("schedule-check").hidden, "显示系统拒绝和结果");
+          assert($("reading_time").value === "06:30" && $("install-plan").hidden, "保留目标时间，先检查再尝试");
+          assert(document.documentElement.scrollWidth<=innerWidth, "窄屏能看到故障说明");
+          scheduleResult = plan;
+          await click("schedule-check");
+          assert(scheduleCalls.at(-1).method === "GET" && !$("install-plan").disabled, "只读回查");
+          assert(scheduleCalls.filter(c=>c.method==="POST").length === 1, "没有重放启用请求");
+        """,startup=START + 'responses.splice(1);scheduleResult.official=true;ready.settings.reading_time="06:30";',width=375)
+
     def test_prepared_day_on_first_read_and_dedup(self):
         setup = """
           const prepared = {...ready,prepared_day:"2026-12-27"};

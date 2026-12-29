@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import os
+import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -87,7 +88,11 @@ class FakeScheduler:
                 return dict(changed=True)
             if effect == "failure":
                 raise OSError("模拟系统拒绝写入")
+            if isinstance(effect, Exception):
+                raise effect
             xml = request["xml"]
+            if callable(effect):
+                xml = effect(xml)
             if effect == "tamper":
                 xml = xml.replace("WakeToRun>false", "WakeToRun>true")
             self.current.update(xml=xml, next="2099-12-31T16:30:00Z" if xml else None)
@@ -210,6 +215,105 @@ class WindowsTasksTests(unittest.TestCase):
             self.assertFalse(self.install()["ok"])
             self.assertFalse(win.remove(self.config)["ok"])
 
+    def test_verified_windows_names_at_0630_and_idempotent_reread(self):
+        sid = self.fake.current["sid"]
+        user = r"测试电脑\读者甲"
+        self.fake.current["aliases"] = [user]
+        for fields in (("LogonTrigger",), ('Principal id="Reader"',), ("LogonTrigger", 'Principal id="Reader"')):
+            with self.subTest(fields=fields):
+                def rewrite(xml):
+                    for field in fields:
+                        mark = f"<{field}><UserId>"
+                        xml = xml.replace(mark + sid, mark + user)
+                    return xml
+                self.fake.effects = [rewrite]
+                self.fake.calls.clear()
+                def enable():
+                    return win.install(self.config, self.python, self.root, SETTINGS | {"reading_time": "06:30"})
+                self.assertTrue(enable()["ok"])
+                xml = self.fake.current["xml"]
+                self.assertIn(user, xml)
+                self.assertIn("T19:30:00+08:00", xml)
+                self.assertIn("T05:30:00+08:00", xml)
+                self.assertTrue(win.status(self.config)["ok"])
+                self.assertTrue(enable()["ok"])
+                self.assertTrue(win.remove(self.config)["ok"])
+                self.assertEqual(self.fake.calls[-1]["before"], xml)
+                self.assertEqual([r["op"] for r in self.fake.calls], ["read", "put", "read", "read", "read", "remove"])
+
+    def test_unverified_users_and_foreign_permissions_block_writes(self):
+        self.install()
+        self.fake.current["aliases"] = [r"正确的电脑\读者"]
+        sid, xml = self.fake.current["sid"], self.fake.current["xml"]
+        changes = [("LeastPrivilege", "HighestAvailable"), ("InteractiveToken", "S4U")]
+        for key in ("LogonTrigger", 'Principal id="Reader"'):
+            tag = f"<{key}><UserId>"
+            for value in ("", sid+"2", r"另一台电脑\读者", "读者", " "):
+                changes.append((tag+sid, tag+value))
+        for existing, new in changes:
+            with self.subTest(new=new):
+                self.fake.current["xml"] = xml.replace(existing, new)
+                for state in (win.status(self.config), self.install(ADVANCED), win.remove(self.config)):
+                    self.assertEqual(state["status"], "conflict")
+        self.assertEqual(sum(c["op"] != "read" for c in self.fake.calls), 1)
+
+    def test_first_install_reports_specific_failure_and_no_leftover(self):
+        private = "PRIVATE-account-or-command"
+        for effect, expected in (
+                ("failure", "写入计划失败"), ("timeout", "超时"), ("no_time", "下次检查时间"),
+                ("tamper", "电源选项"), (PermissionError(private), "权限"),
+                (win._TaskError("put", -2147024891), "0x80070005"),
+                (win._TaskError("put", 0x80041318), "0x80041318"),
+                (win._TaskError("verify", 0x80041315), "回读计划失败"),
+                (lambda xml: xml.replace("PT15M", "PT5M"), "复查间隔"),
+                (lambda xml: xml.replace("T07:30", "T07:35"), "出刊时间"),
+                (lambda xml: xml.replace("<LogonTrigger>", "<LogonTrigger><Enabled>false</Enabled>"), "触发条件")):
+            with self.subTest(expected=expected):
+                self.fake.effects = [effect]
+                state = self.install()
+                self.assertFalse(state["ok"])
+                self.assertFalse(state["installed"])
+                self.assertIn(expected, state["message"])
+                self.assertIn("没有留下计划", state["message"])
+                self.assertNotIn("原计划", state["message"])
+                self.assertNotIn(private, state["message"])
+                self.assertIsNone(self.fake.current["xml"])
+
+    def test_failure_after_first_install_does_not_claim_rollback(self):
+        self.fake.effects = ["no_time", win._TaskError("remove", 0x80070005)]
+        state = self.install()
+        self.assertIsNone(state["installed"])
+        self.assertIn("无法确认本次是否留下计划", state["message"])
+        self.assertIn("移除计划被拒绝", state["message"])
+        self.assertIsNotNone(self.fake.current["xml"])
+
+    def test_denied_write_cannot_remove_concurrent_matching_task(self):
+        for error in (PermissionError(), win._TaskError("put", 0x80070005)):
+            with self.subTest(error=type(error).__name__):
+                self.fake.current.update(xml=None, next=None)
+                def competing_writer(xml):
+                    self.fake.current.update(xml=xml, next="2030-01-01T10:00:00Z")
+                    raise error
+                self.fake.effects = [competing_writer]
+                result = self.install()
+                self.assertEqual(result["status"], "conflict")
+                self.assertIn("拒绝", result["message"])
+                self.assertNotIn("remove", [req["op"] for req in self.fake.calls])
+                self.assertIsNotNone(self.fake.current["xml"])
+
+    def test_timeout_and_restoration_use_original_raw_xml(self):
+        self.install()
+        name = "电脑甲\\用户名"
+        user = self.fake.current["sid"]
+        self.fake.current.update(aliases=[name], xml=self.fake.current["xml"].replace(user, name))
+        original = self.fake.current["xml"]
+        self.fake.effects = ["timeout"]
+        state = self.install(ADVANCED)
+        self.assertEqual(state["status"], "restored")
+        self.assertEqual(self.fake.current["xml"], original)
+        self.assertEqual(self.fake.calls[-1]["xml"], original)
+        self.assertNotIn(name, state["message"])
+
     def test_matching_name_and_sid_do_not_authorize_changed_action(self):
         self.install()
         original = self.fake.current["xml"]
@@ -256,7 +360,43 @@ class ScheduleHandoffTests(TempLibrary):
         self.assertEqual(self.fake.current, old)
         self.assertEqual(self.marker.read_bytes() if self.marker.exists() else None, before)
         self.assertIn("配置", caught.exception.message)
-        self.assertIn("原计划", caught.exception.message)
+        if old["xml"]:
+            self.assertIn("原计划", caught.exception.message)
+        else:
+            self.assertIn("没有留下计划", caught.exception.message)
+            self.assertNotIn("原计划", caught.exception.message)
+
+    def test_saved_reading_time_survives_denial_then_upgrade_accepts_alias(self):
+        self.save(reading_time="06:30")
+        self.fake.effects = [win._TaskError("put", 0x80070005)]
+        with self.assertRaises(service.SetupError) as caught:
+            self.change()
+        self.assertIn("0x80070005", caught.exception.message)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.manager.bootstrap()["settings"]["reading_time"], "06:30")
+        self.assertTrue(self.change()["synced"])
+        self.assertEqual(json.loads(self.marker.read_text("utf-8"))["spec"]["reading_time"], "06:30")
+        original, sid = self.fake.current["xml"], self.fake.current["sid"]
+        self.fake.current.update(aliases=["reader"], xml=original.replace(sid, "reader"))
+        self.program("升级版")
+        self.assertFalse(timing.get(self.manager, self.epoch)["synced"])
+        self.assertTrue(self.change()["synced"])
+        self.assertIn("升级版", self.fake.current["xml"])
+        self.assertEqual(self.fake.calls[-1]["before"], original.replace(sid, "reader"))
+        self.assertTrue(timing.authorized(self.config))
+
+    def test_commit_failure_cannot_overwrite_a_changed_but_equivalent_alias(self):
+        def replace_user(*args):
+            self.fake.current.update(aliases=["reader"], xml=self.fake.current["xml"].replace(
+                self.fake.current["sid"], "reader"))
+            raise OSError()
+        with patch.object(timing, "_remember", side_effect=replace_user):
+            with self.assertRaises(service.SetupError) as caught:
+                self.change()
+        self.assertIn("已变化", caught.exception.message)
+        self.assertFalse(self.marker.exists())
+        self.assertIn("<UserId>reader</UserId>", self.fake.current["xml"])
+        self.assertNotIn("remove", [req["op"] for req in self.fake.calls])
 
     def test_failed_config_commit_on_install_noop_upgrade_and_remove(self):
         self.failed_save("install")

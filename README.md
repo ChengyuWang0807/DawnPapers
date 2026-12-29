@@ -9,7 +9,9 @@
 
 [宣传片 · 36 秒](https://chengyuwang0807.github.io/DawnPapers/#promo) · [使用教程 · 3 分 04 秒](https://chengyuwang0807.github.io/DawnPapers/#guide) · [下载两部横屏视频（1080p，含片尾二维码、中文字幕和离线播放页）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.3/DawnPapers-Videos-1.0.3-QR.zip)
 
-**[下载 Windows 1.0.3](https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.3)**　解压 Windows x64 程序包，双击「朝闻道.exe」。首次选择一个空文件夹或已有朝闻道资料库，保存后进入日报。首次采集由「生成今日日报」开始。详见[使用说明](docs/使用说明.md)和[系统验收](docs/系统验收.md)。
+**[下载 Windows 1.0.4（x64 ZIP）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.4/DawnPapers-1.0.4-windows-x64.zip)** · [更新说明和校验文件](https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.4)
+
+完整解压后双击「朝闻道.exe」。首次选择一个空文件夹或已有朝闻道资料库，保存后进入日报，点击「生成今日日报」。从旧版升级请保留资料库，解压到新目录，已开启定时出刊的用户请在个人设置中点「同步到本机」。详见[使用说明](docs/使用说明.md)和[系统验收](docs/系统验收.md)。
 
 - 阅读、收藏、检索和导出均在本地完成。出刊和追加需要联网并使用已登录、有可用额度的 Codex CLI。
 - 默认首批 10 条，按一次「再加」补充 5 条。两项各可设置 1～50 条，普通卡片没有每期总上限。核验合格的 AI 产品短讯另计，最多 3 条。没有合格原文时宁可少发。

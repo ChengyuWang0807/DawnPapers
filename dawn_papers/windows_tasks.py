@@ -21,11 +21,6 @@ _ARGS = "-E -B -X utf8 -m dawn_papers.cli scheduled"
 _SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$p = [Console]::In.ReadToEnd() | ConvertFrom-Json
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$s = New-Object -ComObject Schedule.Service
-$s.Connect()
-$folder = $s.GetFolder('\')
 function Read-DawnTask {
     try { return $folder.GetTask($p.name) }
     catch {
@@ -34,26 +29,88 @@ function Read-DawnTask {
         return $null
     }
 }
-$task = Read-DawnTask
-if ($p.op -ne 'read') {
-    if ([string]$task.Xml -cne [string]$p.before -or $sid -ne $p.sid) {
-        @{changed=$true} | ConvertTo-Json -Compress
-        return
+function Get-DawnAliases([string]$xml) {
+    if (!$xml) { return }
+    $doc = [xml]$xml
+    $users = @($doc.Task.Principals.Principal.UserId, $doc.Task.Triggers.LogonTrigger.UserId)
+    foreach ($user in $users) {
+        if ([string]::IsNullOrWhiteSpace($user) -or $user -match '^S-\d-') { continue }
+        try {
+            $id = [Security.Principal.NTAccount]::new($user).Translate([Security.Principal.SecurityIdentifier])
+            if ($id.Value -ceq $sid) { $user }
+        } catch { continue }
     }
-    if ($p.op -eq 'remove') {
-        $folder.DeleteTask($p.name, 0)
-    } elseif ($p.op -eq 'put') {
-        $flags = if ($null -eq $task) { 2 } else { 4 }
-        $null = $folder.RegisterTask($p.name, $p.xml, $flags, $sid, $null, 3)
-    } else { throw 'unknown operation' }
+}
+$stage = 'read'
+try {
+    $p = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $s = New-Object -ComObject Schedule.Service
+    $s.Connect()
+    $folder = $s.GetFolder('\')
     $task = Read-DawnTask
+    if ($p.op -ne 'read') {
+        if (![string]::Equals([string]$task.Xml, [string]$p.before, [StringComparison]::Ordinal) -or $sid -ne $p.sid) {
+            @{changed=$true} | ConvertTo-Json -Compress
+            return
+        }
+        $stage = $p.op
+        if ($p.op -eq 'remove') {
+            $folder.DeleteTask($p.name, 0)
+        } elseif ($p.op -eq 'put') {
+            $flags = if ($null -eq $task) { 2 } else { 4 }
+            $null = $folder.RegisterTask($p.name, $p.xml, $flags, $sid, $null, 3)
+        } else { throw 'unknown operation' }
+        $stage = 'verify'
+        $task = Read-DawnTask
+    }
+    $xml = $task.Xml
+    $next = $null
+    for ($i = 0; $task -and $task.Enabled; $i++) {
+        $date = $task.NextRunTime
+        if ($date.Year -gt 1900) {
+            $next = $date.ToUniversalTime().ToString('o')
+            break
+        }
+        if ($p.op -ne 'put' -or $i -ge 2) { break }
+        Start-Sleep -Milliseconds 300
+        $task = Read-DawnTask
+        if (![string]::Equals($xml, $task.Xml, [StringComparison]::Ordinal)) {
+            @{changed=$true} | ConvertTo-Json -Compress
+            return
+        }
+    }
+    @{sid=$sid; xml=$xml; next=$next; aliases=@(Get-DawnAliases $xml)} | ConvertTo-Json -Compress
+} catch {
+    @{stage=$stage; hresult=$_.Exception.GetBaseException().HResult} | ConvertTo-Json -Compress
 }
-$next = $null
-if ($task -and $task.Enabled -and $task.NextRunTime.Year -gt 1900) {
-    $next = $task.NextRunTime.ToUniversalTime().ToString('o')
-}
-@{sid=$sid; xml=$task.Xml; next=$next} | ConvertTo-Json -Compress
 """
+
+
+class _TaskError(OSError):
+    """只传递阶段和数字错误码，不向界面返回账户、命令或 XML。"""
+
+    def __init__(self, stage, code):
+        self.stage = stage
+        self.code = code & 0xFFFFFFFF
+
+
+def _failure(exc, stage):
+    if isinstance(exc, _TaskError):
+        stage = exc.stage
+    action = {"read": "读取计划", "put": "写入计划", "remove": "移除计划",
+              "verify": "回读计划", "build": "生成计划"}.get(stage, "操作计划")
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return action + "超时，请稍后重新检查"
+    code = exc.code if isinstance(exc, _TaskError) else getattr(exc, "winerror", None)
+    suffix = f"（0x{code & 0xFFFFFFFF:08X}）" if isinstance(code, int) else ""
+    if isinstance(exc, PermissionError) or code in (5, 0x80070005):
+        return action + "被拒绝，请检查当前账户的任务计划权限" + suffix
+    if code in (0x80041315, 0x80041322, 0x80041323, 0x800706BA):
+        return action + "失败，请检查 Windows 任务计划服务" + suffix
+    if isinstance(exc, (ET.ParseError, ValueError, TypeError, KeyError)) and stage == "verify":
+        return "回读计划失败，系统返回的定义或时间格式异常"
+    return action + "失败" + suffix
 
 
 def _execute(request):
@@ -64,7 +121,12 @@ def _execute(request):
         input=json.dumps(request).encode("ascii"), capture_output=True, check=True, timeout=20,
         creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    return json.loads(result.stdout.decode("utf-8-sig"))
+    response = json.loads(result.stdout.decode("utf-8-sig"))
+    if not isinstance(response, dict):
+        raise ValueError("任务计划响应无效。")
+    if "hresult" in response:
+        raise _TaskError(response["stage"], response["hresult"])
+    return response
 
 
 def _name(config_dir):
@@ -116,10 +178,17 @@ def _definition(name, sid, python_exe, project_dir, settings, advanced, now):
     return ET.tostring(root, encoding="unicode")
 
 
-def _parse(xml):
+def _parse(xml, raw=None):
     root = ET.fromstring(xml)
     for node in root.iter():
         node.tag = node.tag.removeprefix("{" + _NS + "}")
+    # 只改本次比较用的树。别名由同一次 Windows 读取按当前 SID 验证。
+    aliases = raw.get("aliases") if raw else None
+    if isinstance(aliases, list) and aliases:
+        for path in ("Principals/Principal/UserId", "Triggers/LogonTrigger/UserId"):
+            node = root.find(path)
+            if node is not None and node.text and node.text in aliases:
+                node.text = raw["sid"]
     return root
 
 
@@ -130,27 +199,40 @@ def _clock(boundary):
     return at.astimezone(BEIJING).time()
 
 
-def _signature(xml):
+def _valid_triggers(root):
+    triggers = root.findall("Triggers/*")
+    return (sorted(t.tag for t in triggers) == ["CalendarTrigger", "CalendarTrigger", "LogonTrigger", "TimeTrigger"]
+            and all(t.findtext("Enabled", "true") == "true" and t.find("EndBoundary") is None
+                    and (t.tag == "TimeTrigger" or t.find("Repetition") is None) for t in triggers)
+            and all(t.findtext("ScheduleByDay/DaysInterval") == "1" for t in root.findall("Triggers/CalendarTrigger")))
+
+
+def _signature(xml, raw=None):
     """系统会补写 XML 默认值、规范化时区。逐项核对影响执行的字段。"""
     if not xml:
         return None
-    root = _parse(xml)
+    root = _parse(xml, raw)
     text = root.findtext
-    triggers = root.findall("Triggers/*")
-    actions = root.findall("Actions/*")
-    if len(triggers) != 4 or len(actions) != 1 or actions[0].tag != "Exec":
-        raise ValueError("计划触发器或操作不符。")
-    daily = sorted((_clock(t.findtext("StartBoundary")), t.findtext("ScheduleByDay/DaysInterval"))
-                   for t in root.findall("Triggers/CalendarTrigger"))
-    return (text("RegistrationInfo/Source"), text("Principals/Principal/UserId"),
-            text("Principals/Principal/LogonType"), text("Principals/Principal/RunLevel", "LeastPrivilege"),
-            text("Actions/Exec/Command"), text("Actions/Exec/Arguments"), text("Actions/Exec/WorkingDirectory"),
-            text("Settings/Enabled", "true"), text("Settings/StartWhenAvailable", "false"),
-            text("Settings/WakeToRun", "false"), text("Settings/MultipleInstancesPolicy", "IgnoreNew"),
-            text("Settings/DisallowStartIfOnBatteries", "true"), text("Settings/StopIfGoingOnBatteries", "true"),
-            text("Triggers/LogonTrigger/UserId"), text("Triggers/TimeTrigger/Repetition/Interval"),
-            text("Triggers/TimeTrigger/Repetition/Duration"), daily,
-            all(t.findtext("Enabled", "true") == "true" for t in triggers))
+    daily = sorted(_clock(t.findtext("StartBoundary")) for t in root.findall("Triggers/CalendarTrigger"))
+    return {
+        "任务来源": text("RegistrationInfo/Source"),
+        "执行账户": text("Principals/Principal/UserId"),
+        "登录账户": text("Triggers/LogonTrigger/UserId"),
+        "运行权限": (text("Principals/Principal/LogonType"), text("Principals/Principal/RunLevel", "LeastPrivilege")),
+        "执行命令": (text("Actions/Exec/Command"), text("Actions/Exec/Arguments")),
+        "工作目录": text("Actions/Exec/WorkingDirectory"),
+        "计划开关": (text("Settings/Enabled", "true"), text("Settings/StartWhenAvailable", "false")),
+        "电源选项": (text("Settings/WakeToRun", "false"), text("Settings/DisallowStartIfOnBatteries", "true"),
+                  text("Settings/StopIfGoingOnBatteries", "true")),
+        "并发策略": text("Settings/MultipleInstancesPolicy", "IgnoreNew"),
+        "复查间隔": (text("Triggers/TimeTrigger/Repetition/Interval"), text("Triggers/TimeTrigger/Repetition/Duration")),
+        "出刊时间": daily,
+        "触发条件": _valid_triggers(root),
+    }
+
+
+def _observed(raw):
+    return _signature(raw["xml"], raw)
 
 
 def _state(code, message, *, installed=None, enabled=None, next_run=None):
@@ -173,24 +255,35 @@ def _targets(previous, python_exe=None, project_dir=None):
 def _describe(name, raw, targets):
     if not raw["xml"]:
         return _state("missing", "尚未注册计划。", installed=False, enabled=False)
-    root = _parse(raw["xml"])
+    root = _parse(raw["xml"], raw)
     action = (Path(root.findtext("Actions/Exec/Command", "")),
               Path(root.findtext("Actions/Exec/WorkingDirectory", "")))
-    if (root.findtext("RegistrationInfo/Source") != name
+    if (not raw["sid"] or len(root.findall("Principals/*")) != 1
+            or len(root.findall("Principals/Principal/UserId")) != 1
+            or len(root.findall("Triggers/LogonTrigger/UserId")) != 1
             or root.findtext("Principals/Principal/UserId") != raw["sid"]
-            or len(root.findall("Actions/*")) != 1 or action not in targets
+            or root.findtext("Triggers/LogonTrigger/UserId") != raw["sid"]):
+        return _state("conflict", "无法确认同名任务的执行账户和登录账户均为当前用户，未覆盖。")
+    if (root.findtext("RegistrationInfo/Source") != name
+            or len(root.findall("Actions/*")) != 1 or root.find("Actions/Exec") is None or action not in targets
             or root.findtext("Actions/Exec/Arguments") != _ARGS):
-        return _state("conflict", "同名任务的配置、用户、执行命令或工作目录不符，未进行操作。")
+        return _state("conflict", "同名任务的来源、执行命令或工作目录不符，未覆盖。")
+    if (root.findtext("Principals/Principal/RunLevel", "LeastPrivilege") != "LeastPrivilege"
+            or root.findtext("Principals/Principal/LogonType") != "InteractiveToken"):
+        return _state("conflict", "同名任务的运行权限或登录方式不符，未覆盖。")
     if root.findtext("Settings/Enabled", "true") != "true":
         return _state("disabled", "系统计划已禁用。", installed=True, enabled=False)
-    if (root.findtext("Settings/WakeToRun", "false") != "false"
-            or root.findtext("Principals/Principal/RunLevel", "LeastPrivilege") != "LeastPrivilege"
-            or root.findtext("Principals/Principal/LogonType") != "InteractiveToken"):
+    if not _valid_triggers(root):
+        return _state("out_of_sync", "系统计划的触发条件已变化。", installed=True, enabled=True)
+    if root.findtext("Settings/WakeToRun", "false") != "false":
         return _state("out_of_sync", "系统计划的运行方式已变化。", installed=True, enabled=True)
     if not raw.get("next"):
         return _state("out_of_sync", "系统未返回下次检查时间。", installed=True, enabled=True)
-    at = datetime.fromisoformat(raw["next"]).astimezone(BEIJING)
-    return _state("installed", "系统计划已启用。", installed=True, enabled=True, next_run=at.isoformat())
+    at = datetime.fromisoformat(raw["next"])
+    if at.utcoffset() is None or at.year <= 1900:
+        return _state("out_of_sync", "系统返回的下次检查时间无效。", installed=True, enabled=True)
+    return _state("installed", "系统计划已启用。", installed=True, enabled=True,
+                  next_run=at.astimezone(BEIJING).isoformat())
 
 
 _FAILURES = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, ET.ParseError)
@@ -200,8 +293,8 @@ def status(config_dir, *, previous=None):
     name = _name(config_dir)
     try:
         return _describe(name, _execute(dict(op="read", name=name)), _targets(previous))
-    except _FAILURES:
-        return _state("error", "无法读取 Windows 任务计划。")
+    except _FAILURES as exc:
+        return _state("error", _failure(exc, "read") + "。")
 
 
 def _replace(name, old, xml):
@@ -209,63 +302,88 @@ def _replace(name, old, xml):
                          before=old["xml"], xml=xml))
 
 
-def _restore(name, targets, old, current, expected, reason):
+def _restore(name, targets, old, current, expected, reason, *, rejected=False):
     # 有回执时逐字核对本次写回的定义。超时无回执时至少须匹配预期计划。
-    conflict = _state("conflict", reason + "，系统计划已变化，未覆盖，请重新读取。")
+    conflict = _state("conflict", reason + "。系统计划已变化，未覆盖，请重新检查。")
     try:
         live = _execute(dict(op="read", name=name))
         state = _describe(name, live, targets)
         if live["sid"] != old["sid"] or state["status"] == "conflict":
             return conflict
         if live["xml"] != old["xml"]:
-            if bool(live["xml"]) != bool(expected):
+            # 明确拒绝时没有本次写入。即使另一进程碰巧写了相同设置也不得撤销。
+            if rejected or bool(live["xml"]) != bool(expected):
                 return conflict
             if current is not None and live["xml"] != current["xml"]:
                 return conflict
-            if current is None and _signature(live["xml"]) != expected:
+            if current is None and _observed(live) != expected:
                 return conflict
             live = _replace(name, live, old["xml"])
             if live.get("changed") or live["sid"] != old["sid"]:
                 return conflict
             state = _describe(name, live, targets)
-        if state["ok"] and _signature(live["xml"]) == _signature(old["xml"]):
-            return state | dict(ok=False, status="restored", message=reason + "，已核对并保留原计划。")
-    except _FAILURES:
-        pass
-    return _state("out_of_sync", reason + "，无法确认原计划已恢复，请检查 Windows 任务计划。")
+        if state["ok"] and _observed(live) == _observed(old):
+            outcome = "已核对并保留原计划。" if old["xml"] else "本机尚未开启，已确认没有留下计划。"
+            return state | dict(ok=False, status="restored", message=reason + "。" + outcome)
+    except _FAILURES as exc:
+        reason += "。恢复时" + _failure(exc, "verify")
+    outcome = "无法确认原计划已恢复" if old["xml"] else "无法确认本次是否留下计划"
+    return _state("out_of_sync", reason + "。" + outcome + "，请重新检查。")
+
+
+def _mismatch(current, actual, expected):
+    observed = _observed(current)
+    if observed != expected:
+        if not observed or not expected:
+            return "写入后未读到计划" if expected else "移除后仍读到计划"
+        field = next(key for key in expected if observed[key] != expected[key])
+        return f"计划校验不一致（{field}）"
+    if not actual["ok"]:
+        return actual["message"].rstrip("。")
+    return None
 
 
 def _change(config_dir, build, targets, commit):
     name = _name(config_dir)
+    stage = "read"
     try:
         old = _execute(dict(op="read", name=name))
         prior = _describe(name, old, targets)
         if prior["status"] == "conflict":
             return prior
+        stage = "build"
         desired = build(name, old["sid"]) if build else None
         expected = _signature(desired)
-        unchanged = prior["ok"] and _signature(old["xml"]) == expected
-    except _FAILURES:
-        return _state("error", "无法读取旧计划或核对新设置，未修改计划。")
+        stage = "verify"
+        unchanged = prior["ok"] and _observed(old) == expected
+    except _FAILURES as exc:
+        return _state("error", _failure(exc, stage) + "，未修改计划。")
 
     current, actual = None, prior
     if not unchanged:
+        stage = "put" if desired else "remove"
+        rejected = False
         try:
             current = _replace(name, old, desired)
             if current.get("changed") or current["sid"] != old["sid"]:
-                return _state("conflict", "系统计划已被其他操作更改，请重新读取。")
+                return _state("conflict", "系统计划已被其他操作更改，请重新检查。")
+            stage = "verify"
             actual = _describe(name, current, targets)
-            verified = actual["ok"] and _signature(current["xml"]) == expected
-        except _FAILURES:
-            verified = False
-        if not verified:
-            return _restore(name, targets, old, current, expected, "未能更新计划")
+            if actual["status"] == "conflict":
+                return actual
+            reason = _mismatch(current, actual, expected)
+        except _FAILURES as exc:
+            reason = _failure(exc, stage)
+            rejected = isinstance(exc, PermissionError) or (isinstance(exc, _TaskError) and exc.stage != "verify")
+        if reason:
+            return _restore(name, targets, old, current, expected, reason, rejected=rejected)
     if commit:
         try:
             commit()
         except _FAILURES:
             if unchanged:
-                return prior | dict(ok=False, status="restored", message="本机配置保存失败，原计划未变。")
+                outcome = "原计划未变。" if old["xml"] else "本机没有计划。"
+                return prior | dict(ok=False, status="restored", message="本机配置保存失败，" + outcome)
             return _restore(name, targets, old, current, expected, "本机配置保存失败")
     return actual
 

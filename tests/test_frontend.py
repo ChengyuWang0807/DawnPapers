@@ -98,7 +98,7 @@ window.fetch = async (path, options) => {
   if (path.startsWith("/schedule")) {
     scheduleCalls.push({path, method, data:body && JSON.parse(body), token:headers?.["X-Session-Token"]});
     if (scheduleResult === "timeout") throw new DOMException("timeout", "TimeoutError");
-    return Response.json(scheduleResult);
+    return Response.json(scheduleResult, {status:scheduleResult.code === "unavailable" ? 503 : 200});
   }
   if (path.startsWith("/tasks")) {
     taskCalls.push({path, method, data:body && JSON.parse(body), token:headers?.["X-Session-Token"]});
