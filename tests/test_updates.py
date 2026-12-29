@@ -1,6 +1,7 @@
 """安装版检查只连固定 GitHub 地址。以下使用虚构发布清单和本机回环服务。"""
 
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import io
 import json
 import os
@@ -118,17 +119,121 @@ class UpdateTests(unittest.TestCase):
 
 
 class WireTests(unittest.TestCase):
+    version = "1.2.3"
+    package = "DawnPapers-1.2.3-windows-x64.zip"
+    root_url = updates.RELEASES + "/download/v1.2.3/"
+    cdn = "https://release-assets.githubusercontent.com/assets/12?sig=private-string"
+    payload = b"PK" + b"a" * 300000
+    digest = sha256(payload).hexdigest()
+
+    def setUp(self):
+        self.dest = Path(self.enterContext(TemporaryDirectory())) / "update.zip"
+        self.builder = self.enterContext(patch.object(updates, "build_opener"))
+        self.connection = self.builder.return_value.open
+        self.stages = []
+        self.row = release("v1.2.3")
+        self.asset = self.row["assets"][0]
+        self.asset.update(size=len(self.payload), digest="sha256:" + self.digest)
+
+    def response(self, body, **headers):
+        data = io.BytesIO(body)
+        data.status = 200
+        data.headers = headers
+        return data
+
+    def api(self):
+        return self.response(json.dumps([self.row, release("v2.0.0", pre=True)]).encode())
+
+    def redirect(self, url):
+        return HTTPError("ignored", 302, "private-string", {"Location": url}, io.BytesIO())
+
+    def limited(self):
+        return [HTTPError("ignored", 403, "limit", {"X-RateLimit-Remaining": "0"}, io.BytesIO()),
+                self.redirect(updates.RELEASES + "/tag/v1.2.3")]
+
+    def rejected(self, replies, target="1.2.3"):
+        self.connection.reset_mock()
+        self.connection.side_effect = replies
+        with self.assertRaises(SetupError) as caught:
+            updates.download(target, self.dest, self.stages.append)
+        self.assertEqual(caught.exception.code, "unavailable")
+        self.assertNotIn("private-string", str(caught.exception))
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.connection.call_count, len(replies))
+
     def test_fixed_address_without_auth_redirect_or_body_echo(self):
-        with patch.object(updates, "_credential", return_value="sample-secret"), \
-                patch.object(updates, "build_opener") as builder:
-            connection = builder.return_value.open
-            connection.return_value.__enter__.return_value.read.return_value = json.dumps([release("v1.2.3")]).encode()
+        self.connection.side_effect = [self.api(), self.api(), self.redirect(self.cdn), self.response(self.payload)]
+        with patch("subprocess.run", side_effect=AssertionError("禁止探测凭据")):
             self.assertEqual(updates._fetch(), ("v1.2.3", True))
-            request = connection.call_args.args[0]
-            self.assertEqual(request.full_url, f"https://api.github.com/repos/{updates.REPO}/releases?per_page=100")
-            self.assertNotIn("Authorization", request.headers)
-            self.assertEqual(request.unredirected_hdrs["Authorization"], "Bearer sample-secret")
-            self.assertIsNone(builder.call_args.args[0].redirect_request(request))
+            self.assertIsNone(updates.download(self.version, self.dest, self.stages.append))
+        requests = [c.args[0] for c in self.connection.call_args_list]
+        api = f"https://api.github.com/repos/{updates.REPO}/releases?per_page=100"
+        self.assertEqual([r.full_url for r in requests], [api, api, self.root_url + self.package, self.cdn])
+        self.assertTrue(all(not r.has_header("Authorization") for r in requests))
+        self.assertIsNone(self.builder.call_args.args[0].redirect_request(requests[0]))
+        self.assertEqual(self.stages, ["downloading", "verifying"])
+        self.assertEqual(self.dest.read_bytes(), self.payload)
+
+    def test_limit_uses_only_exact_tag_and_single_official_checksum(self):
+        def fallback():
+            line = f"{self.digest}  {self.package}\r\n".encode()
+            return self.limited() + [self.redirect(self.cdn), self.response(line)]
+        self.connection.side_effect = fallback() + fallback() + [self.response(self.payload)]
+        self.assertEqual(updates._fetch(), ("v1.2.3", True))
+        updates.download(self.version, self.dest, self.stages.append)
+        urls = [c.args[0].full_url for c in self.connection.call_args_list]
+        self.assertEqual(urls[1:3], [updates.RELEASES + "/latest", self.root_url + "SHA256SUMS.txt"])
+        self.assertEqual(urls[-1], self.root_url + self.package)
+        self.assertEqual(self.dest.read_bytes(), self.payload)
+        self.assertEqual(self.stages, ["downloading", "verifying"])
+
+    def test_no_downgrade_to_fallback_on_missing_asset_or_bad_metadata(self):
+        for target in ["v1.2.3", "01.2.3", "../1.2.3", "1.2.3rc1"]:
+            self.rejected([], target)
+        self.rejected([self.api()], "1.2.2")
+        self.rejected(self.limited(), "1.2.2")
+        for change in [dict(state="open"), dict(name="other.zip"), dict(digest=None),
+                       dict(size=True), dict(size=0), dict(size=updates._MAX_ZIP + 1)]:
+            with patch.dict(self.asset, change):
+                self.rejected([self.api()])
+        self.rejected([HTTPError("ignored", 403, "forbidden", {}, io.BytesIO())])
+        self.rejected([self.redirect(self.cdn)])
+
+    def test_no_external_redirect_or_ambiguous_checksum(self):
+        for url in [self.cdn.replace("https:", "http:"), self.cdn.replace(".com/", ".com.evil/"),
+                    self.cdn.replace(".com/", ".com@other/"), "https://github.com/another/repo"]:
+            self.rejected([self.api(), self.redirect(url)])
+        self.rejected([self.api(), self.redirect(self.cdn), self.redirect(self.cdn)])
+        self.rejected([self.limited()[0], self.redirect(updates.RELEASES + "/tag/v1.2.3?foo")])
+        self.rejected([self.limited()[0], self.redirect("https://github.com/other/repo/releases/tag/v1.2.3")])
+        line = f"{self.digest}  {self.package}\n"
+        for value in [line * 2, line.replace(self.package, "not-" + self.package), line[1:], "x" * 1025]:
+            self.rejected(self.limited() + [self.response(value.encode())])
+
+    def test_bad_content_timeout_and_existing_file(self):
+        for body in [self.payload[:-1], self.payload + b"x", b"x" * len(self.payload)]:
+            self.rejected([self.api(), self.response(body)])
+        self.rejected([self.api(), self.response(self.payload, **{"Content-Length": "1"})])
+        self.rejected([self.api(), TimeoutError("private-string")])
+        self.rejected(self.limited() + [self.response(f"{self.digest}  {self.package}".encode()),
+                                        self.response(b"wrong")])
+        self.dest.write_bytes(b"keep")
+        self.connection.side_effect = [self.api()]
+        with self.assertRaises(SetupError):
+            updates.download(self.version, self.dest, self.stages.append)
+        self.assertEqual(self.dest.read_bytes(), b"keep")
+
+    def test_total_deadline_covers_slow_stream_even_without_socket_timeout(self):
+        body = self.response(self.payload)
+        read = body.read1
+        with patch.object(updates, "monotonic", return_value=10) as clock:
+            def slow_read(limit):
+                clock.return_value += 160
+                return read(limit)
+            body.read1 = slow_read
+            self.rejected([self.api(), body])
+        self.assertTrue(body.closed)
+        self.assertEqual(self.stages, ["downloading"])
 
 
 class HttpTests(unittest.TestCase):

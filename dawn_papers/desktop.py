@@ -12,6 +12,7 @@ import secrets
 import socket
 import subprocess
 import sys
+from threading import Event, Thread
 import time
 from urllib.parse import urlencode
 import webbrowser
@@ -36,10 +37,12 @@ def _runtime(config_dir, build):
                                           official, build], default=str).encode())
     if build is None:
         package = _ROOT / "dawn_papers"
-        for pattern in ("*.py", "*.json", "static/*.js", "static/*.css", "static/*.html"):
+        for pattern in ("*.py", "*.ps1", "*.json", "static/*.js", "static/*.css", "static/*.html"):
             for path in sorted(package.glob(pattern)):
                 identity.update(path.name.encode())
                 identity.update(hashlib.sha256(path.read_bytes()).digest())
+        if (_ROOT / "版本.txt").is_file():
+            identity.update((_ROOT / "版本.txt").read_bytes())
     return config / "desktop" / identity.hexdigest()
 
 
@@ -93,18 +96,75 @@ def _verified(folder):
     return None
 
 
-def _start(folder, port, official):
+def _start(folder, port, official, *, strict=False):
     python = Path(sys.executable)
     if os.name == "nt":
         python = python.with_name("pythonw.exe")
         if not python.is_file():
             raise RuntimeError("未找到当前运行环境的 pythonw.exe。")
+    mode = "restart" if strict else "official" if official else "local"
     command = [str(python), "-E", "-B", "-X", "utf8", "-m", "dawn_papers.desktop",
-               "--serve", str(folder), str(port), "official" if official else "local"]
-    return subprocess.Popen(command, cwd=_ROOT, stdin=subprocess.DEVNULL,
+               "--serve", str(folder), str(port), mode]
+    return subprocess.Popen(command, cwd=_ROOT, bufsize=0,
+                            stdin=subprocess.PIPE if strict else subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                             start_new_session=os.name != "nt")
+
+
+def _wait_instance(folder, child):
+    deadline = time.monotonic() + (20 if child else 3)
+    while True:
+        if child and child.poll() is not None:
+            raise RuntimeError("朝闻道启动失败，请检查运行环境。")
+        instance = _verified(folder)
+        if instance:
+            return instance
+        if time.monotonic() >= deadline:
+            raise RuntimeError("未能核实本机服务，请稍后重试。")
+        time.sleep(.08)
+
+
+def restart(port):
+    """更新助手专用。仅放行本次启动、身份和版本均已核验的原端口服务。"""
+    from . import updates
+
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("更新重启需要原服务端口。")
+    folder = _runtime(None, None)
+    package = updates.installed(folder.parent.parent)
+    if not package:
+        raise RuntimeError("无法核对程序版本。")
+    with write_lock(folder):
+        if _running(folder):
+            raise RuntimeError("原服务尚未退出。")
+        secret = secrets.token_bytes(32)
+        child = _start(folder, port, True, strict=True)
+        try:
+            # 通过子进程独享的管道传入身份，确认前断开即撤销，不依赖外部 PID。
+            identity = secret.hex().encode() + b"\n"
+            if child.stdin.write(identity) != len(identity):
+                raise RuntimeError("无法传递重启服务身份。")
+            if _wait_instance(folder, child) != (port, secret):
+                raise RuntimeError("重启服务身份或端口不符。")
+            headers = {"X-Dawn-Probe": _proof(secret, folder.name, "bootstrap")}
+            status, response, data = _http(port, "/bootstrap", headers=headers, timeout=5)
+            info = json.loads(data)
+            if (status != 200 or not response.get("X-Session-Token")
+                    or info["state"] not in ("ready", "unconfigured", "unavailable")
+                    or info["updates"]["current"] != package.current or child.poll() is not None):
+                raise RuntimeError("重启服务版本或状态不符。")
+            if child.stdin.write(b"1") != 1:
+                raise RuntimeError("无法放行重启服务。")
+        except BaseException:
+            child.stdin.close()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.terminate()
+                child.wait()
+            raise
+        child.stdin.close()
 
 
 def launch(config_dir: Path | None = None, *, open_browser=True, port=8765, build=None):
@@ -114,17 +174,12 @@ def launch(config_dir: Path | None = None, *, open_browser=True, port=8765, buil
     try:
         folder = _runtime(config_dir, build)
         with write_lock(folder):
+            if config_dir is None:
+                from .upgrader import is_switching
+                if is_switching(folder.parent.parent):
+                    raise RuntimeError("程序正在切换版本，请稍后再打开。")
             child = None if _running(folder) else _start(folder, port, config_dir is None)
-            deadline = time.monotonic() + (20 if child else 3)
-            while True:
-                if child and child.poll() is not None:
-                    raise RuntimeError("朝闻道启动失败，请检查运行环境。")
-                instance = _verified(folder)
-                if instance:
-                    break
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("未能核实本机服务，请稍后重试。")
-                time.sleep(.08)
+            instance = _wait_instance(folder, child)
             url = f"http://{_HOST}:{instance[0]}/"
     except OSError as exc:
         raise RuntimeError("无法启动朝闻道，请检查配置目录权限和运行环境。") from exc
@@ -136,6 +191,23 @@ def launch(config_dir: Path | None = None, *, open_browser=True, port=8765, buil
         if not opened:
             raise RuntimeError(f"未能打开浏览器，请访问 {url}")
     return url
+
+
+def _wait_windows_exit(pid):
+    """释放 running.lock 时解释器仍在退出，Windows 此时可能仍锁住整个程序目录。"""
+    import _winapi
+
+    try:
+        handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+    except OSError as exc:
+        if exc.winerror == 87:  # 服务已退出，PID 不再存在。
+            return
+        raise
+    try:
+        if _winapi.WaitForSingleObject(handle, 10000) != _winapi.WAIT_OBJECT_0:
+            raise RuntimeError("服务仍在收尾，未强制结束。")
+    finally:
+        _winapi.CloseHandle(handle)
 
 
 def stop(config_dir=None, *, build=None):
@@ -157,11 +229,13 @@ def stop(config_dir=None, *, build=None):
             auth = {"Origin": f"http://{_HOST}" + (f":{port}" if port != 80 else ""),
                     "X-Session-Token": headers["X-Session-Token"],
                     "X-Dawn-Stop": _proof(secret, folder.name, "stop")}
-            status, _, _ = _http(port, _STOP, headers=auth, post=True, timeout=8)
+            status, stopped, _ = _http(port, _STOP, headers=auth, post=True, timeout=8)
             if status == 409:
                 raise RuntimeError("出刊或写入尚未结束，请稍后重试。")
             if status != 204:
                 raise RuntimeError("服务未接受停止请求。")
+            if os.name == "nt" and stopped.get("X-Dawn-Pid"):
+                _wait_windows_exit(int(stopped["X-Dawn-Pid"]))
             deadline = time.monotonic() + 10
             while _running(folder):
                 if time.monotonic() >= deadline:
@@ -190,25 +264,34 @@ def _busy(port):
     return job is not None and job["status"] not in ("done", "cancelled", "failed", "retry_wait")
 
 
-def _controls(app, server, folder, secret, port):
+def _controls(app, server, folder, secret, port, ready=None):
     from fastapi import Request, Response
 
-    writes = 0
+    active = 0
     stopping = False
     has_tasks = any(route.path == "/tasks" for route in app.routes)
 
     @app.middleware("http")
     async def drain(request, call_next):
-        nonlocal writes
-        if request.method in ("GET", "HEAD") or request.url.path == _STOP:
+        nonlocal active
+        path = request.url.path
+        if request.method == "GET" and path == _HEALTH:
+            return await call_next(request)
+        if ready is not None and not ready.is_set():
+            probe = request.headers.get("x-dawn-probe", "").encode()
+            if (request.method != "GET" or path != "/bootstrap"
+                    or not hmac.compare_digest(probe, _proof(secret, folder.name, "bootstrap").encode())):
+                return Response(status_code=503)
+        # 停服自查、进度轮询只读。日报和检索 GET 可能转正草稿，须和写入一起排空。
+        if path == _STOP or (request.method == "GET" and path in ("/bootstrap", "/tasks", "/updates")):
             return await call_next(request)
         if stopping:
             return Response(status_code=409)
-        writes += 1
+        active += 1
         try:
             return await call_next(request)
         finally:
-            writes -= 1
+            active -= 1
 
     @app.get(_HEALTH)
     async def health(request: Request):
@@ -224,21 +307,24 @@ def _controls(app, server, folder, secret, port):
         expected = _proof(secret, folder.name, "stop")
         if not hmac.compare_digest(request.headers.get("x-dawn-stop", "").encode(), expected.encode()):
             return Response(status_code=403)
-        if writes or stopping:
+        if active or stopping:
+            return Response(status_code=409)
+        installer = getattr(app.state, "installer", None)
+        if installer and installer.preparing():
             return Response(status_code=409)
         stopping = True
         try:
             if has_tasks and await asyncio.to_thread(_busy, port):
                 return Response(status_code=409)
             server.should_exit = True
-            return Response(status_code=204)
+            return Response(status_code=204, headers={"X-Dawn-Pid": str(os.getpid())})
         except (OSError, HTTPException, KeyError, TypeError, ValueError):
             return Response(status_code=409)
         finally:
             stopping = server.should_exit
 
 
-def _serve(folder, port, official):
+def _serve(folder, port, official, *, strict=False):
     import uvicorn
     from .web import create_app
 
@@ -250,15 +336,20 @@ def _serve(folder, port, official):
         try:
             listener.bind((_HOST, port))
         except OSError:
-            if not port:
+            if strict or not port:
                 raise
             listener.bind((_HOST, 0))
         port = listener.getsockname()[1]
         app = create_app(None if official else folder.parent.parent)
+        if official:
+            app.state.update_port = port
         server = uvicorn.Server(uvicorn.Config(app, host=_HOST, port=port, proxy_headers=False,
                                               access_log=False, log_config=None))
-        secret = secrets.token_bytes(32)
-        _controls(app, server, folder, secret, port)
+        ready = Event() if strict else None
+        secret = bytes.fromhex(sys.stdin.readline(65).strip()) if strict else secrets.token_bytes(32)
+        if len(secret) != 32:
+            return
+        _controls(app, server, folder, secret, port, ready)
         record = folder / "instance.json"
         temp = folder / (secrets.token_hex(12) + ".tmp")
         try:
@@ -266,8 +357,18 @@ def _serve(folder, port, official):
                 json.dump({"port": port, "secret": secret.hex()}, stream)
             os.replace(temp, record)
             listener.listen()
-            if official:
-                from threading import Thread
+            if strict:
+                def wait_for_release():
+                    try:
+                        if sys.stdin.read(1) == "1":
+                            ready.set()
+                            return
+                    except OSError:
+                        pass
+                    server.should_exit = True
+
+                Thread(target=wait_for_release, daemon=True).start()
+            elif official:
                 from .scheduled import on_start
                 Thread(target=on_start, args=(app.state.jobs,), daemon=True).start()
             server.run(sockets=[listener])
@@ -276,5 +377,11 @@ def _serve(folder, port, official):
             record.unlink(missing_ok=True)
 
 
-if __name__ == "__main__" and len(sys.argv) == 5 and sys.argv[1] == "--serve":
-    _serve(Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4] == "official")
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--restart":
+        restart(int(sys.argv[2]))
+    elif len(sys.argv) == 5 and sys.argv[1] == "--serve":
+        _serve(Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4] in ("official", "restart"),
+               strict=sys.argv[4] == "restart")
+    else:
+        sys.exit(2)

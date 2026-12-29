@@ -1,7 +1,9 @@
 """从已同步的 Windows 3.11 环境构建可移动的独立程序。输出目录必须不存在。"""
 
 import argparse
+from hashlib import file_digest
 from importlib import metadata
+import json
 import os
 from pathlib import Path
 import shutil
@@ -57,7 +59,7 @@ def runtime(target):
 
 def application(output):
     package = ROOT / "dawn_papers"
-    for pattern in ("*.py", "defaults.json", "static/*.js", "static/*.html", "static/*.css",
+    for pattern in ("*.py", "switch.ps1", "defaults.json", "static/*.js", "static/*.html", "static/*.css",
                     "static/*.png", "static/art/*.png"):
         for path in package.glob(pattern):
             copy(path, output / path.relative_to(ROOT))
@@ -95,6 +97,15 @@ def verify(output):
     subprocess.run([python, "-E", "-B", "-X", "utf8", "-c", code], check=True, timeout=60)
 
 
+def manifest(output):
+    entries = {}
+    for path in sorted(output.rglob("*")):
+        if path.is_file() and path != output / "程序清单.json":
+            with path.open("rb") as stream:
+                entries[path.relative_to(output).as_posix()] = file_digest(stream, "sha256").hexdigest()
+    (output / "程序清单.json").write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
+
+
 def archive(output, dest):
     with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
         for path in sorted(output.rglob("*")):
@@ -125,8 +136,19 @@ def main():
     application(output)
     compile_windows(output)
     verify(output)
+    manifest(output)
     if args.zip:
         archive(output, args.zip)
+        with args.zip.open("rb") as stream:
+            digest = file_digest(stream, "sha256").hexdigest()
+        line = digest + "  " + args.zip.name
+        print(line)
+        checksum = args.zip.with_name("SHA256SUMS.txt")
+        if not checksum.exists():
+            with checksum.open("x", encoding="ascii", newline="\n") as stream:
+                stream.write(line + "\n")
+        else:
+            print("保留现有 SHA256SUMS.txt，发布前请核对上方新摘要。")
     print("已验证", output)
 
 

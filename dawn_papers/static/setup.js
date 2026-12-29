@@ -43,7 +43,8 @@ async function request(path, method = "GET", data) {
   // 系统选择器和整库离线保存的耗时无法按普通读取估计。
   if (!["/setup/pick", "/exports"].includes(path)) {
     // 系统计划可能需要多次回查和回退。等待服务返回已确认的状态。
-    options.signal = AbortSignal.timeout(path.startsWith("/schedule") || path === "/updates" ? 90000 : 15000);
+    const slow = path.startsWith("/schedule") || (path === "/updates" && method === "POST");
+    options.signal = AbortSignal.timeout(slow ? 90000 : 15000);
   }
   const response = await fetch(path, options);
   if (response.status === 204 && ["/setup/pick", "/setup/open"].includes(path)) return null;
@@ -101,8 +102,15 @@ function changes() {
   }));
 }
 
+function installBlock() {
+  if (busy || !token) return "请等本机设置操作完成后再更新。";
+  if (pick) return "请先完成或取消资料库选择。";
+  if (draft || window.onbeforeunload) return "请先保存或取消未提交的设置。";
+  return "";
+}
+
 function update() {
-  if (byId("setup").hidden) return;
+  if (byId("setup").hidden) return versions?.guard();
   const changed = changes();
   const modified = Object.keys(changed).length || "advanced" in plan.changes();
   plan.update(!!draft || !!modified, existing());
@@ -111,6 +119,7 @@ function update() {
     event.preventDefault();
     event.returnValue = true;
   } : null;
+  versions?.guard();
   for (const key of ["initial_limit", "append_count"]) {
     const field = byId(key);
     field.setCustomValidity(Number.isNaN(changed[key]) ? `请输入 1 至 ${field.max} 的整数。` : "");
@@ -211,7 +220,7 @@ function failClosed(message, forbidden = false) {
 async function reload(message, kind, startup = false) {
   try {
     const result = await request("/bootstrap");
-    if (result.updates) versions ??= programUpdates(request, result.updates);
+    if (result.updates) versions ??= programUpdates(request, result.updates, installBlock);
     if (result.state === "ready") versions?.start();
     if (startup && result.state === "ready" && new URLSearchParams(location.search).get("settings") !== "1") {
       byId("settings-page").hidden = true;
@@ -229,6 +238,7 @@ async function reload(message, kind, startup = false) {
 async function run(progress, action) {
   if (busy) return;
   busy = true;
+  versions?.guard();
   byId("discard").disabled = byId("restore").disabled = true;
   byId("controls").disabled = byId("refresh").disabled = true;
   byId("progress").textContent = progress;

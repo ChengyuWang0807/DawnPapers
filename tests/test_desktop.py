@@ -9,13 +9,14 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
 from threading import Thread
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from dawn_papers import desktop
@@ -143,6 +144,117 @@ class DesktopTests(unittest.TestCase):
                     desktop.launch(self.config, port=port)
             self.assertEqual(spawn.call_count, 1)
 
+    def test_switch_blocks_official_launch(self):
+        check = Mock(return_value=True)
+        with patch.dict(os.environ, LOCALAPPDATA=str(self.config)), patch.dict(
+                sys.modules, {"dawn_papers.upgrader": SimpleNamespace(is_switching=check)}), \
+                patch.object(desktop, "_start") as start:
+            with self.assertRaisesRegex(RuntimeError, "切换版本"):
+                desktop.launch()
+            check.assert_called_once_with((self.config / "DawnPapers").resolve())
+            start.assert_not_called()
+            self.open.assert_not_called()
+
+    def test_restart_on_strict_port_checks_before_release_and_stops_failed_child(self):
+        # 使用真实无控制台子进程和回环 HTTP，配置及版本信息完全隔离。
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(self.config)))
+        package = self.enterContext(patch("dawn_papers.updates.installed",
+                                          return_value=SimpleNamespace(current="1.0.5")))
+        folder = desktop._runtime(None, None)
+        children = []
+        popen = subprocess.Popen
+        code = """
+import os, sys, runpy
+from dawn_papers import updates, scheduled
+updates.installed = lambda config: updates.Updates(config, '1.0.5')
+scheduled.on_start = lambda *args: os._exit(11)
+sys.argv = ['desktop', *sys.argv[1:]]
+runpy.run_module('dawn_papers.desktop', run_name='__main__')
+"""
+
+        def spawn(command, **options):
+            self.assertEqual(command[7], "--serve")
+            child = popen([*command[:5], "-c", code, *command[7:]], **options)
+            children.append(child)
+            return child
+
+        self.enterContext(patch.object(desktop.subprocess, "Popen", side_effect=spawn))
+        for port in (0, -1, 65536, True):
+            with self.assertRaises(ValueError):
+                desktop.restart(port)
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            other.listen()
+            port = other.getsockname()[1]
+            with self.assertRaises(RuntimeError):
+                desktop.restart(port)
+            self.assertIsNotNone(children[-1].poll())
+            self.assertEqual(other.getsockname()[1], port)
+
+        http = desktop._http
+        probes = []
+
+        def inspect(port, path, **options):
+            if path == "/bootstrap":
+                probes.append((http(port, "/library")[0], http(port, "/tasks", post=True)[0]))
+            return http(port, path, **options)
+
+        package.return_value.current = "1.0.6"
+        with patch.object(desktop, "_http", side_effect=inspect), self.assertRaisesRegex(RuntimeError, "版本"):
+            desktop.restart(port)
+        self.assertEqual(probes, [(503, 503)])
+        self.assertIsNotNone(children[-1].poll())
+        self.assertFalse(desktop._running(folder))
+        self.assertFalse((folder / "instance.json").exists())
+
+        package.return_value.current = "1.0.5"
+        desktop.restart(port)
+        self.addCleanup(children[-1].wait, timeout=15)
+        self.addCleanup(desktop.stop)
+        self.assertEqual(desktop._verified(folder)[0], port)
+        with self.assertRaisesRegex(RuntimeError, "尚未退出"):
+            desktop.restart(port)
+        self.assertEqual(len(children), 3)
+        self.assertIsNone(children[-1].poll())
+        self.assertEqual(json.loads(http(port, "/bootstrap")[2])["state"], "unconfigured")
+        self.assertTrue(desktop.stop())
+        self.assertEqual(children[-1].wait(timeout=15), 0)
+
+    def test_update_port_is_only_exposed_by_official_desktop(self):
+        folder = desktop._runtime(self.config, None)
+        folder.mkdir(parents=True)
+        for official in (False, True):
+            app = SimpleNamespace(state=SimpleNamespace(jobs=None))
+            with patch("dawn_papers.web.create_app", return_value=app), patch("uvicorn.Server"), \
+                    patch.object(desktop, "_controls"), patch.object(desktop, "Thread"):
+                desktop._serve(folder, 0, official)
+            self.assertEqual(hasattr(app.state, "update_port"), official)
+            if official:
+                self.assertGreater(app.state.update_port, 0)
+
+    def test_business_get_blocks_stop_and_busy_probe_can_read(self):
+        from fastapi import FastAPI, Request, Response
+
+        folder, key = desktop._runtime(self.config, None), secrets.token_bytes(32)
+        proof = desktop._proof(key, folder.name, "stop").encode()
+        stop = Request({"type":"http", "headers":[(b"x-dawn-stop", proof)]})
+        app, server = FastAPI(), SimpleNamespace(should_exit=False)
+        app.get("/tasks")(lambda: None)
+        desktop._controls(app, server, folder, key, 1234)
+        shutdown = next(r.endpoint for r in app.routes if r.path == desktop._STOP)
+        drain = app.user_middleware[0].kwargs["dispatch"]
+
+        async def check(request):
+            self.assertEqual((await shutdown(stop)).status_code, 409)
+            self.assertFalse(server.should_exit)
+            return Response(status_code=200)
+
+        for path in ("/library", "/issues/2026-12-27"):
+            request = Request({"type":"http", "method":"GET", "path":path, "headers":[]})
+            self.assertEqual(asyncio.run(drain(request, check)).status_code, 200)
+        with patch.object(desktop, "_busy", return_value=False):
+            self.assertEqual(asyncio.run(shutdown(stop)).status_code, 204)
+
     def test_stop_keeps_active_job_and_refuses_uncertain_status(self):
         from fastapi import FastAPI, Request
 
@@ -158,6 +270,8 @@ class DesktopTests(unittest.TestCase):
             replies = [(200, {}, b'{"state":"ready","library_epoch":"a/1"}'),
                        (200, {}, json.dumps({"job":{"status":state}}).encode())]
             with patch.object(desktop, "_http", side_effect=replies) as http:
-                self.assertEqual(asyncio.run(route.endpoint(request)).status_code, status)
+                response = asyncio.run(route.endpoint(request))
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.headers.get("X-Dawn-Pid"), str(os.getpid()) if status == 204 else None)
                 self.assertEqual(server.should_exit, status == 204)
                 self.assertEqual(http.call_args.args[1], "/tasks?epoch=a%2F1")

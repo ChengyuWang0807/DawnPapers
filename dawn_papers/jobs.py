@@ -306,6 +306,10 @@ class Jobs:
                     job["attempt"] = attempt
                     start = True
                 if start:
+                    if self.service.official:
+                        from .upgrader import is_switching
+                        if is_switching(self.service.config_dir):
+                            raise SetupError("operation_conflict", "程序正在更新，请稍后再试。")
                     self._eligible(job, lib)
                     handle = _lease(directory, create=True)
                     if not handle:

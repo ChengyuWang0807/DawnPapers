@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import catalog, feedback, jobs, reading, store, timing, updates
+from . import catalog, feedback, jobs, reading, store, timing, updates, upgrader
 from .service import SetupError, SetupService, STORAGE_ERRORS
 
 
@@ -116,9 +116,14 @@ def create_app(config_dir=None, picker=None, opener=None):
     service = SetupService(config_dir, choose_directory if picker is None else picker, opener, official=official)
     tasks = jobs.Jobs(service)
     versions = updates.installed(config_dir) if official else None
+    installer = upgrader.Installer(versions, tasks) if versions else None
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
 
     app.state.jobs = tasks
+    app.state.installer = installer
+
+    def version_info():
+        return installer.view(getattr(app.state, "update_port", None))
 
     @app.middleware("http")
     async def same_origin(request, call_next):
@@ -139,8 +144,16 @@ def create_app(config_dir=None, picker=None, opener=None):
     def bootstrap():
         result = tasks.bootstrap()
         if versions:
-            result["updates"] = versions.view()
+            result["updates"] = version_info()
         return JSONResponse(result, headers={"X-Session-Token": service.token})
+
+    @app.get("/updates")
+    def update_progress(request: Request):
+        if not versions:
+            raise SetupError("not_found")
+        if request.query_params:
+            raise SetupError("invalid_input")
+        return version_info()
 
     @app.post("/updates")
     async def check_program(request: Request):
@@ -148,7 +161,12 @@ def create_app(config_dir=None, picker=None, opener=None):
             raise SetupError("not_found", "仅正式安装包提供版本检查。")
         if request.query_params:
             raise SetupError("invalid_input")
-        return await run_in_threadpool(versions.apply, await _body(request))
+        body = await _body(request)
+        if body.get("action") == "install":
+            result = await run_in_threadpool(installer.start, body, getattr(app.state, "update_port", None))
+            return JSONResponse(result, status_code=202)
+        await run_in_threadpool(versions.apply, body)
+        return version_info()
 
     @app.get("/schedule")
     def schedule(request: Request):

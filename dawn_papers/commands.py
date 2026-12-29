@@ -106,6 +106,10 @@ def _read(manager, epoch, day, key):
 def execute(args):
     cmd = args.command
     config = getattr(args, "config", None)
+    if config is None:
+        from .upgrader import is_switching
+        if is_switching(Path(os.environ["LOCALAPPDATA"]) / "DawnPapers"):
+            raise service.SetupError("operation_conflict", "程序正在更新，请稍后再试。")
     if cmd == "open":
         from .desktop import launch
         return {"url": launch(config_dir=config)}

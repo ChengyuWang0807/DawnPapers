@@ -11,14 +11,14 @@
 
 **[下载 Windows 1.0.4（x64 ZIP）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.4/DawnPapers-1.0.4-windows-x64.zip)** · [更新说明和校验文件](https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.4)
 
-完整解压后双击「朝闻道.exe」。首次选择一个空文件夹或已有朝闻道资料库，保存后进入日报，点击「生成今日日报」。从旧版升级请保留资料库，解压到新目录，已开启定时出刊的用户请在个人设置中点「同步到本机」。详见[使用说明](docs/使用说明.md)和[系统验收](docs/系统验收.md)。
+完整解压后双击「朝闻道.exe」。首次选择一个空文件夹或已有朝闻道资料库，保存后进入日报，点击「生成今日日报」。从 1.0.4 或更早版本手动升级时，请保留资料库，解压到新目录。若已开启定时出刊且更换了程序路径，请在个人设置中点「同步到本机」。详见[使用说明](docs/使用说明.md)和[系统验收](docs/系统验收.md)。
 
 - 阅读、收藏、检索和导出均在本地完成。出刊和追加需要联网并使用已登录、有可用额度的 Codex CLI。
 - 默认首批 10 条，按一次「再加」补充 5 条。两项各可设置 1～50 条，普通卡片没有每期总上限。核验合格的 AI 产品短讯另计，最多 3 条。没有合格原文时宁可少发。
 - 默认同一轮按原始信息源合并写卡，每个来源完成后立即展示。可在「个人设置 → 高级设置」开启逐条生成，通常会使用更多 Codex 额度和网络流量。小红点表示未读，打开文章或证据后消失。日报和资料库使用同一份阅读状态。
 - 「检查更新」补首批缺额、更新公开线索和短讯。「再加」优先从现有候选中挑选，必要时按主题补查。选用的论文附本地 PDF 及关键页，全部入选条目都有独立 Markdown。
 - 按时生成仅处理当前资料库。在个人设置中保存本库偏好后，点「在本机开启」才会自动运行。可选 [Codex 对话入口](skills/dawn-papers/SKILL.md)与页面共用同一套程序。解压、阅读和测试不会注册计划或接管现有设置。
-- Windows 解压版在「个人设置 → 程序更新」追踪 GitHub 正式发布。默认每天检查一次，不调用 Codex，下载与替换由用户确认。
+- 从 1.0.5 起，正式 Windows 桌面版在「个人设置 → 程序更新」支持一键升级。打开应用时每天匿名检查 GitHub 正式版，不调用 Codex。点「立即更新」才会下载、校验、备份和重启，失败时尝试恢复旧版。1.0.4 及以前版本需先手动升级一次。
 
 ## 查找和标记资料
 
@@ -65,7 +65,7 @@
 构建 Windows 独立程序时，使用带 Tk 的 Windows x64 Python 3.11 和 .NET Framework 自带 C# 编译器。在新输出路径构建，保留旧版。
 
 ```powershell
-.\.venv\Scripts\python.exe -E -B -X utf8 tools\build_windows.py --output dist\DawnPapers --zip dist\DawnPapers-Windows-x64.zip
+.\.venv\Scripts\python.exe -E -B -X utf8 tools\build_windows.py --output dist\DawnPapers --zip dist\DawnPapers-1.0.5-windows-x64.zip
 ```
 
 用独立测试配置打开时，在命令前传入 `--config`。试用库与正式库应使用不同的配置目录和资料目录。

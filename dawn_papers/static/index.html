@@ -134,13 +134,16 @@
         <label><input type="checkbox" id="automatic-check"> 自动检查新版本</label>
         <button type="button" id="version-check">立即检查</button>
       </div>
-      <p id="version-result" role="status" aria-live="polite"></p>
+      <p id="version-result" role="status" aria-live="polite" tabindex="-1"></p>
       <p id="version-time"></p>
+      <p id="version-hint" hidden></p>
       <div class="version-row">
-        <a id="version-download" hidden target="_blank" rel="noopener noreferrer">下载 Windows 安装包</a>
+        <button type="button" id="version-install" aria-describedby="version-hint" hidden>立即更新</button>
+        <button type="button" id="version-resume" hidden>重新连接</button>
         <a id="version-notes" target="_blank" rel="noopener noreferrer">查看发布页</a>
+        <a id="version-download" hidden target="_blank" rel="noopener noreferrer">手动下载 Windows ZIP</a>
       </div>
-      <p>开关立即保存，适用于本机所有资料库。开启后，打开朝闻道时每天检查一次 GitHub 正式版，不调用 Codex，也不会自动安装。</p>
+      <p>GitHub 公开发布，无需登录。开启后，打开朝闻道时每天检查一次，所有资料库共用此设置。检查不消耗 Codex 额度，只有点击「立即更新」才会安装。</p>
     </details>
   </main>
   </div>
