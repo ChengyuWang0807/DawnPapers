@@ -9,12 +9,12 @@
 
 [宣传片 · 36 秒](https://chengyuwang0807.github.io/DawnPapers/#promo) · [使用教程 · 3 分 04 秒](https://chengyuwang0807.github.io/DawnPapers/#guide) · [下载两部横屏视频（1080p，含片尾二维码、中文字幕和离线播放页）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.3/DawnPapers-Videos-1.0.3-QR.zip)
 
-**[下载 Windows 1.0.4（x64 ZIP）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.4/DawnPapers-1.0.4-windows-x64.zip)** · [更新说明和校验文件](https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.4)
+**[下载 Windows 1.0.5（x64 ZIP）](https://github.com/ChengyuWang0807/DawnPapers/releases/download/v1.0.5/DawnPapers-1.0.5-windows-x64.zip)** · [更新说明和校验文件](https://github.com/ChengyuWang0807/DawnPapers/releases/tag/v1.0.5)
 
 完整解压后双击「朝闻道.exe」。首次选择一个空文件夹或已有朝闻道资料库，保存后进入日报，点击「生成今日日报」。从 1.0.4 或更早版本手动升级时，请保留资料库，解压到新目录。若已开启定时出刊且更换了程序路径，请在个人设置中点「同步到本机」。详见[使用说明](docs/使用说明.md)和[系统验收](docs/系统验收.md)。
 
 - 阅读、收藏、检索和导出均在本地完成。出刊和追加需要联网并使用已登录、有可用额度的 Codex CLI。
-- 1.0.5 开发版增加[运行统计](docs/使用说明.md#查看运行统计)。从「个人设置 → 运行统计」查看每期 Token、用时和完成率，按需展开采集、筛选、核验、写卡明细或导出 CSV。查看和导出不调用模型。
+- 在「个人设置 → [运行统计](docs/使用说明.md#查看运行统计)」查看每期 Token、用时和完成率，按需展开采集、筛选、核验、写卡明细或导出 CSV。查看和导出不调用模型。
 - 默认首批 10 条，按一次「再加」补充 5 条。两项各可设置 1～50 条，普通卡片没有每期总上限。核验合格的 AI 产品短讯另计，最多 3 条。没有合格原文时宁可少发。
 - 默认同一轮按原始信息源合并写卡，每个来源完成后立即展示。可在「个人设置 → 高级设置」开启逐条生成，通常会使用更多 Codex 额度和网络流量。小红点表示未读，打开文章或证据后消失。日报和资料库使用同一份阅读状态。
 - 「更新今日日报」补首批缺额、更新公开线索和短讯。「再加」优先从现有候选中挑选，必要时按主题补查。选用的论文附本地 PDF 及关键页，全部入选条目都有独立 Markdown。
