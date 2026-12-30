@@ -61,7 +61,7 @@ class StatisticsTests(unittest.TestCase):
           assert($("stats-guide").hidden, "可折叠说明");
           const note = $("stats-scope").innerText;
           assert(note.includes("1 进行中") && note.includes("1 等待重试") && note.includes("68 Token"),note);
-          assert(bars().includes(today+" 150") && bars().includes(previous+" 120") && bars().includes("空日") &&
+          assert(bars().includes(today+" 150") && bars().includes(previous+" 120") && bars().includes("无记录") &&
             $("stats-trend").querySelectorAll("rect:not(.stats-hit)").length===5,"未拆分合计保留，缓存不重复计入");
           assert(!document.querySelector(".stats-more"), "折叠时不创建明细");
           details()[3].querySelector("summary").click(); await wait();
@@ -117,6 +117,45 @@ class StatisticsTests(unittest.TestCase):
           assert(details().length===1 && kpis()==="120|120|1 分 30 秒|100%","生成不归首批");
         """, startup=START)
 
+    def test_no_tasks_clear_chart_and_restore_selected_metric(self):
+        self.exercise("""
+          await openStats([task]);
+          choose("metric","seconds");
+          choose("range","custom");
+          input("stats-from","2026-12-22");
+          assert(bars().includes("2026-12-22 无记录") && bars().includes(today+" 90"),"保留有间隔的日期");
+          input("stats-to","2026-12-22");
+          for (const view of ["tasks","days","first"]) {
+            choose("view",view);
+            window.dispatchEvent(new Event("resize"));
+            assert(!$("stats-trend").querySelector("svg") && !$("stats-legend").children.length,
+                   "无记录时不画刻度、图例，调整窗口也不重画");
+            assert(!$("stats-overview").offsetHeight && !$("stats-scope").offsetHeight &&
+                   $("stats-view").offsetHeight && !details().length && $("stats-export").disabled,
+                   "无记录只保留筛选和提示，允许切回其他视图");
+            assert($("stats-message").innerText==="这一天没有运行记录。","无任务不提示旧记录");
+          }
+          input("stats-from","2026-12-19");
+          assert($("stats-message").innerText==="所选日期没有运行记录。","多日范围使用准确提示");
+          choose("range","7");
+          assert(!$("stats-message").innerText && bars().includes(today+" 90") && $("stats-overview").offsetHeight &&
+                 details().length===1 && !$("stats-export").disabled,"恢复原用时指标、明细和导出");
+        """, startup=START)
+
+    def test_first_filter_only_mentions_legacy_generation_in_range(self):
+        self.exercise("""
+          await openStats([{...task,kind:"draft"},{...task,day:"2026-12-28",kind:"generate"}]);
+          choose("view","first");
+          assert($("stats-message").innerText.includes("旧版生成记录") && $("stats-message").innerText.includes("按任务"),
+                 "选期有无法判断首批的旧版生成记录");
+          choose("range","today");
+          assert($("stats-message").innerText==="所选日期没有首批任务。" && !$("stats-trend").querySelector("svg"),
+                 "只有备稿，不受选期外的旧记录影响");
+          choose("view","tasks");
+          assert(details().length===1 && bars().includes(today+" 120") && !$("stats-export").disabled,
+                 "切换回按任务可看备稿");
+        """, startup=START)
+
     def test_no_finished_tasks_and_failed_only(self):
         self.exercise("""
           await openStats([{...task,status:"retry_wait"},
@@ -160,6 +199,7 @@ class StatisticsTests(unittest.TestCase):
           input("research_preference","保留草稿");
           await openStats([]);
           assert($("stats-export").disabled && $("stats-message").innerText.includes("还没有运行记录"),"空库");
+          assert(!$("stats-trend").querySelector("svg") && !$("stats-overview").offsetHeight,"空库不显示空图");
           $("stats-back").click(); await wait();
           assert($("research_preference").value==="保留草稿" && !$("save").disabled && window.onbeforeunload,"保留修改");
           window.confirm=()=>true;

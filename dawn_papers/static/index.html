@@ -184,24 +184,28 @@
           <label>从 <input type="date" id="stats-from"></label>
           <label>至 <input type="date" id="stats-to"></label>
         </div>
-        <div id="stats-message" role="status">正在读取当前库的运行记录…</div>
         <div id="stats-report" hidden>
-          <div id="stats-overview"></div>
-          <div class="stats-head">
-            <h2>每日趋势</h2>
-            <div id="stats-metric" role="group" aria-label="趋势指标">
-              <button value="total_tokens">Token</button><button value="seconds">用时</button>
+          <div id="stats-summary">
+            <div id="stats-overview"></div>
+            <div class="stats-head">
+              <h2>每日趋势</h2>
+              <div id="stats-metric" role="group" aria-label="趋势指标">
+                <button value="total_tokens">Token</button><button value="seconds">用时</button>
+              </div>
             </div>
+            <div id="stats-trend" tabindex="0" role="region" aria-label="每日趋势，按左右键滚动"></div>
+            <div id="stats-legend"></div>
           </div>
-          <div id="stats-trend" tabindex="0" role="region" aria-label="每日趋势，按左右键滚动"></div>
-          <div id="stats-legend"></div>
           <div id="stats-view" role="group" aria-label="统计口径">
             <button value="tasks">按任务</button><button value="days">按期合计</button><button value="first">只比首批</button>
           </div>
-          <p id="stats-scope" role="status"></p>
-          <div class="stats-row stats-headings"><span>日期</span><span>任务</span><span>新增内容</span><span>Token</span><span>用时</span><span>状态</span></div>
-          <div id="stats-rows"></div>
+          <div id="stats-list">
+            <p id="stats-scope" role="status"></p>
+            <div class="stats-row stats-headings"><span>日期</span><span>任务</span><span>新增内容</span><span>Token</span><span>用时</span><span>状态</span></div>
+            <div id="stats-rows"></div>
+          </div>
         </div>
+        <div id="stats-message" role="status">正在读取当前库的运行记录…</div>
       </div>
     </dialog>
   </template>

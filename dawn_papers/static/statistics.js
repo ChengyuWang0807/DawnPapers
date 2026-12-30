@@ -124,7 +124,7 @@ function statsChart(chart, legend, days, from, to, metric) {
   points.forEach((row,i) => {
     const x = left + slot * (i+.5), value = row[metric];
     const partial = tokens ? !complete(row) : !row.timed;
-    const label = !row.tasks ? "空日" : !row.closed ? "未结束" : !known(value) ? "未记录" :
+    const label = !row.tasks ? "无记录" : !row.closed ? "未结束" : !known(value) ? "未记录" :
       num(value) + (partial ? "*" : "");
     const parts = tokens ? [row.input, row.output, value-row.input-row.output] : [value];
     let y = base;
@@ -273,7 +273,22 @@ export async function openStatistics(request, epoch) {
     }
     get("report").hidden = false;
     message.textContent = "";
-    const selected = rows.filter(r=>r.day>=from && r.day<=to && (view!=="first" || r.kind==="initial"));
+    const inRange = rows.filter(r=>r.day>=from && r.day<=to);
+    const selected = view==="first" ? inRange.filter(r=>r.kind==="initial") : inRange;
+    const table = get("rows");
+    table.replaceChildren();
+    get("summary").hidden = get("list").hidden = !selected.length;
+    if (!selected.length) {
+      plot = null;
+      get("trend").replaceChildren();
+      get("legend").replaceChildren();
+      if (!rows.length) message.textContent = "当前资料库还没有运行记录。";
+      else if (!inRange.length) message.textContent = from===to ? "这一天没有运行记录。" : "所选日期没有运行记录。";
+      else if (inRange.some(r=>r.kind==="generate"))
+        message.textContent = "无法确认旧版生成记录是否为首批，请切换到「按任务」查看。";
+      else message.textContent = "所选日期没有首批任务。";
+      return;
+    }
     const byDay = new Map();
     for (const row of selected) {
       if (!byDay.has(row.day)) byDay.set(row.day,[]);
@@ -297,13 +312,6 @@ export async function openStatistics(request, epoch) {
       notes.push("* 仅含已记录部分");
     }
     get("scope").textContent = notes.join("　·　");
-    const table = get("rows");
-    table.replaceChildren();
-    if (!visible.length) {
-      message.textContent = !rows.length ? "当前资料库还没有运行记录。" :
-        view==="first" ? "所选日期没有明确标记的首批任务。旧版生成记录可在「按任务」中查看。" : "所选日期没有运行记录。";
-      return;
-    }
     for (const row of visible) table.append(statDetails(row));
     download.disabled = false;
     download.onclick = async function save() {
